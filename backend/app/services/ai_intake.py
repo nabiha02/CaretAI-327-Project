@@ -1,6 +1,7 @@
 """AI orchestration around the existing deterministic CARETAI pipeline."""
 
 import logging
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -8,13 +9,13 @@ from app.database.client import database_connection
 from app.pipeline.conversation_summary import derive_main_concern, has_substantive_concern
 from app.pipeline.draft_generation import build_draft_report
 from app.pipeline.clinical_facts import extract_clinical_facts
-from app.pipeline.clinical_question_bank import explicit_coverage_ids
+from app.pipeline.clinical_question_bank import domains_for_concern, explicit_coverage_ids, matching_complaints
 from app.pipeline.fact_extraction import (
     extract_fact,
     extract_reliable_prefilled_facts,
 )
 from app.pipeline.intake_state import IntakeState
-from app.pipeline.question_selection import QUESTION_BY_ID, eligible_questions
+from app.pipeline.question_selection import FINAL_OPEN_QUESTION_ID, QUESTION_BY_ID, eligible_questions
 from app.pipeline.safety_checks import assess_safety
 from app.services.ai_service import (
     AIServiceError,
@@ -99,6 +100,13 @@ async def suggest_followup_question(
     pending_question = QUESTION_BY_ID.get(state.pending_question_id or "")
     if pending_question is None:
         return None
+    is_final_open_question = pending_question.get("id") == FINAL_OPEN_QUESTION_ID
+    if is_final_open_question and re.fullmatch(
+        r"\s*(?:no(?:[, ]+(?:that's all|that is all|nothing else|no further information))?|nope|nothing else|that's all|that is all|all done|no further information|nothing to add)[.!\s]*",
+        patient_text,
+        re.I,
+    ):
+        return {"action": "complete_interview", "completion": True}
 
     fact = extract_fact(pending_question, patient_text)
     concern = derive_main_concern(
@@ -136,6 +144,13 @@ async def suggest_followup_question(
     }
     next_state = next_state.cover(volunteered_domains)
     candidates = eligible_questions(next_state, concern)
+    if is_final_open_question:
+        seen = {item["id"] for item in candidates}
+        for complaint_id in matching_complaints(patient_text):
+            for item in domains_for_concern(complaint_id):
+                if item["id"] not in seen and item["id"] not in next_state.asked_question_ids and item["id"] not in next_state.covered_fact_ids:
+                    candidates.append(item)
+                    seen.add(item["id"])
     if not candidates:
         return None
     try:

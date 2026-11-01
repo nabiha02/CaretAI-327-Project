@@ -105,6 +105,15 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
     )
     patterns = {
         "severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10|intensity|severity)\b",
+        "eye_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
+        "eye_laterality": r"\b(?:left|right|both|one)\s+eyes?\b|^\s*(?:left|right|both)\s*[.!]?\s*$",
+        "eye_vision": r"\b(?:blurred|blurry|double|reduced|loss of) vision\b",
+        "eye_injury": r"\b(?:injur(?:y|ed)|hit|chemical|contact lenses?|contacts?)\b",
+        "eye_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10)\b",
+        "eye_appearance": r"\b(?:redness|red eye|swelling|discharge|watering|watery|itching|light sensitivity|sensitivity to light|gritty|foreign[- ]body)\b",
+        "eye_character": r"\b(?:aching|sharp|burning|gritty|scratchy|throbbing|pressure)\b",
+        "eye_associated": r"\b(?:headache|nausea|vomit|fever|symptoms?)\b",
+        "eye_previous": r"\b(?:before|previous|previously|never|first time|similar|again|no)\b",
         "fever_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
         "fever_temperature": r"\b(?:temperature|temp|measured|reading|thermometer|\d{2,3}(?:\.\d+)?\s*°?\s*(?:c|celsius|f|fahrenheit|degrees?)?)\b",
         "fever_associated": r"\b(?:headache|nausea|vomit|cough|rash|chills?|body aches?|sweating|fatigue|diarrh|pain|symptoms?)\b",
@@ -148,13 +157,20 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
     pattern = patterns.get(question_id)
     if pattern is None:
         return True
+    if re.fullmatch(r"\s*(?:yes|yeah|yep|correct|i do|i have)[.!\s]*", value) and question_id in {
+        "eye_vision", "eye_injury", "eye_appearance", "eye_previous",
+        "common_medical_history", "common_medications", "common_allergies",
+    }:
+        return True
     if no_answer and question_id in {
         "fever_associated", "fever_neurologic_warning", "headache_associated",
         "headache_warning_signs", "abdominal_associated", "abdominal_warning_signs",
         "cough_breathing", "cough_associated", "cough_warning_signs",
         "chest_associated", "chest_warning_signs", "mental_safety",
         "fever_previous", "headache_previous", "abdominal_previous",
-        "cough_previous", "chest_previous",
+        "cough_previous", "chest_previous", "eye_vision", "eye_injury",
+        "eye_appearance", "eye_previous", "common_medical_history",
+        "common_medications", "common_allergies",
     }:
         return True
     return bool(re.search(pattern, value))

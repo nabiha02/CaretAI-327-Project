@@ -11,7 +11,7 @@ export type PatientClinicalFact = {
   question_id?: string | null;
   evidence_reference?: { patient_message_id?: string | null; assistant_message_id?: string | null };
   evidence_references?: { patient_message_id?: string | null; assistant_message_id?: string | null }[];
-  status: "reported" | "denied" | "uncertain" | "conflicting" | "corrected" | "unknown" | "declined" | "unanswered" | "not_asked";
+  status: "reported" | "denied" | "uncertain" | "conflicting" | "corrected" | "unknown" | "declined" | "unanswered" | "not_asked" | "not_relevant";
   category?: "chief_complaint" | "history_of_present_illness" | "clinical_findings" | "medical_background" | "additional_information";
   domain?: string;
   confirmation?: string;
@@ -83,7 +83,7 @@ export type ConversationProgress = {
     explored: number;
     relevant: number;
     completion_ready: boolean;
-    domains: Record<string, "covered" | "unknown" | "declined" | "unanswered" | "not_covered">;
+    domains: Record<string, "covered" | "unknown" | "uncertain" | "declined" | "denied" | "not_relevant" | "unanswered" | "not_covered">;
     core_domains: string[];
   };
 };

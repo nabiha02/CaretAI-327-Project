@@ -17,7 +17,7 @@ _GREETING_PREFIX = re.compile(
 _SYMPTOM_CUE = re.compile(
     r"\b(?:fever|pain|ache|headache|migraine|cough|cold|rash|itch(?:ing)?|"
     r"breath(?:ing)?|shortness of breath|nausea|nauseated|vomit(?:ing)?|"
-    r"diarrh(?:ea|oea)|stomachache|stomach|abdominal|chest|dizz(?:y|iness)|swelling|"
+    r"diarrh(?:ea|oea)|stomachache|stomach|abdominal|chest|eye|dizz(?:y|iness)|swelling|"
     r"bleeding|seizure|weakness|sore throat|chills|allerg(?:y|ies))\b|"
     r"(জ্বর|ব্যথা|কাশি|শ্বাসকষ্ট|মাথাব্যথা|বমি|ডায়রিয়া|ডায়রিয়া|ফোলা|রক্তপাত|চুলকানি)",
     re.IGNORECASE,
@@ -64,12 +64,13 @@ def has_substantive_concern(text: str) -> bool:
 
 
 _MAIN_CONCERN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Abdominal pain", re.compile(r"\b(?:abdominal (?:pain|discomfort)|stomachache|stomach ache|stomach pain|belly pain|(?:my|the) stomach hurts?|(?:my|the) belly hurts?)\b", re.I)),
-    ("Headache", re.compile(r"\b(?:headache|head\s+ache|migraine|head pain|(?:my|the) head hurts?)\b", re.I)),
+    ("Eye pain", re.compile(r"\b(?:eye pain|pain in (?:my |the )?(?:(?:left|right|both) )?eye|(?:my |the )?eye (?:hurts?|is aching)|ocular pain|eyeache)\b", re.I)),
+    ("Abdominal pain", re.compile(r"\b(?:abdominal (?:pain|discomfort)|stomachache|stomach ache|stomach pain|belly pain|(?:my|the) stomach (?:hurts?|has been hurting)|(?:my|the) belly (?:hurts?|has been hurting))\b", re.I)),
+    ("Headache", re.compile(r"\b(?:headaches?|head\s+aches?|migraine|head pain|(?:my|the) head hurts?)\b", re.I)),
     ("Cough", re.compile(r"\b(?:cough|coughing)\b", re.I)),
     ("Chest pain", re.compile(r"\b(?:chest pain|chest pressure|chest discomfort|chest tightness|(?:my|the) chest hurts?|pain in (?:my|the) chest)\b", re.I)),
     ("Anxiety symptoms", re.compile(r"\b(?:anxiety|anxious|panic attack|panic symptoms?)\b", re.I)),
-    ("Fever", re.compile(r"\b(?:fever|high temperature)\b", re.I)),
+    ("Fever", re.compile(r"\b(?:fever|feverish|high temperature)\b", re.I)),
     ("Breathing difficulty", re.compile(r"\b(?:shortness of breath|difficulty breathing|trouble breathing|breathing difficulty|can't breathe|cannot breathe)\b", re.I)),
     ("Nausea", re.compile(r"\b(?:nausea|nauseated)\b", re.I)),
     ("Vomiting", re.compile(r"\b(?:vomiting|vomit|throwing up)\b", re.I)),

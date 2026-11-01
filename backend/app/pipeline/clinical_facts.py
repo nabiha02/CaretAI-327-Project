@@ -6,14 +6,15 @@ import re
 from typing import Any
 
 from app.pipeline.conversation_summary import NOT_REPORTED, extract_main_concern, has_substantive_concern
-from app.pipeline.fact_extraction import CORRECTION_CUE, DECLINED_ANSWER, is_unknown_answer
+from app.pipeline.fact_extraction import CORRECTION_CUE, DECLINED_ANSWER, EXPLICIT_DENIAL, is_unknown_answer
 from app.pipeline.safety_checks import assess_safety
 
 
 SYMPTOMS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Fever", re.compile(r"\b(?:fever|high temperature)\b|জ্বর", re.I)),
-    ("Headache", re.compile(r"\b(?:headache|head\s+ache|migraine|head pain|(?:my\s+)?head (?:hurts?|is aching|has been aching))\b|মাথাব্যথা|মাথা ব্যথা", re.I)),
-    ("Abdominal pain", re.compile(r"\b(?:abdominal pain|abdominal discomfort|stomachache|stomach ache|stomach pain|belly pain|(?:my|the) stomach hurts?|(?:my|the) belly hurts?)\b|পেটে ব্যথা|পেট ব্যথা", re.I)),
+    ("Eye pain", re.compile(r"\b(?:eye pain|pain in (?:my |the )?(?:(?:left|right|both) )?eye|(?:my |the )?eye (?:hurts?|is aching)|ocular pain|eyeache)\b", re.I)),
+    ("Fever", re.compile(r"\b(?:fever|feverish|high temperature)\b|জ্বর", re.I)),
+    ("Headache", re.compile(r"\b(?:headaches?|head\s+aches?|migraine|head pain|(?:my\s+)?head (?:hurts?|is aching|has been aching))\b|মাথাব্যথা|মাথা ব্যথা", re.I)),
+    ("Abdominal pain", re.compile(r"\b(?:abdominal pain|abdominal discomfort|stomachache|stomach ache|stomach pain|belly pain|(?:my|the) stomach (?:hurts?|has been hurting)|(?:my|the) belly (?:hurts?|has been hurting))\b|পেটে ব্যথা|পেট ব্যথা", re.I)),
     ("Cough", re.compile(r"\bcough(?:ing)?\b|কাশি", re.I)),
     ("Chest discomfort", re.compile(r"\b(?:chest pain|chest pressure|chest discomfort|chest tightness|(?:my|the) chest hurts?|pain in (?:my|the) chest)\b|বুকে ব্যথা|বুকে অস্বস্তি", re.I)),
     ("Breathing difficulty", re.compile(r"\b(?:shortness of breath|difficulty breathing|trouble breathing|breathing difficulty|breathing problem|can't breathe|cannot breathe)\b|শ্বাসকষ্ট|শ্বাস নিতে কষ্ট", re.I)),
@@ -22,7 +23,7 @@ SYMPTOMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Diarrhea", re.compile(r"\bdiarrh(?:ea|oea)\b|ডায়রিয়া|ডায়রিয়া", re.I)),
     ("Chills", re.compile(r"\bchills?\b|কাঁপুনি", re.I)),
     ("Neck stiffness", re.compile(r"\b(?:neck stiffness|stiff neck)\b|ঘাড় শক্ত", re.I)),
-    ("Light sensitivity", re.compile(r"\b(?:sensitivity to light|light sensitivity)\b|আলোতে অস্বস্তি", re.I)),
+    ("Light sensitivity", re.compile(r"\b(?:sensitivity to light|light sensitivity|photophobia)\b|আলোতে অস্বস্তি", re.I)),
     ("Confusion", re.compile(r"\bconfusion\b|বিভ্রান্তি", re.I)),
     ("Unusual drowsiness", re.compile(r"\b(?:unusual drowsiness|very drowsy|hard to stay awake|difficulty staying awake)\b|অস্বাভাবিক ঘুমঘুম", re.I)),
     ("Dizziness", re.compile(r"\b(?:dizz(?:y|iness)|lightheaded)\b|মাথা ঘোরা", re.I)),
@@ -31,7 +32,12 @@ SYMPTOMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Body aches", re.compile(r"\b(?:body aches?|muscle aches?|myalgia)\b", re.I)),
     ("Sweating", re.compile(r"\b(?:sweating|night sweats?)\b", re.I)),
     ("Wheezing", re.compile(r"\bwheez(?:e|ing)\b", re.I)),
-    ("Visual changes", re.compile(r"\b(?:blurred vision|blurry vision|vision changes?)\b", re.I)),
+    ("Visual changes", re.compile(r"\b(?:blurred vision|blurry vision|double vision|reduced vision|vision loss|vision changes?)\b", re.I)),
+    ("Eye redness", re.compile(r"\b(?:redness|red eye|red eyes)\b", re.I)),
+    ("Eye swelling", re.compile(r"\b(?:swelling|swollen) (?:in |around )?(?:my )?eye\b|\beye swelling\b", re.I)),
+    ("Eye discharge", re.compile(r"\beye discharge\b|\bdischarge from (?:my )?eye\b", re.I)),
+    ("Eye itching", re.compile(r"\b(?:itchy eyes?|itching eyes?)\b", re.I)),
+    ("Watering eyes", re.compile(r"\b(?:watery eyes?|eyes? (?:(?:are|is) )?watering|tearing eyes?)\b", re.I)),
     ("Weakness", re.compile(r"\b(?:weakness|weak|one-sided weakness)\b", re.I)),
     ("Fatigue", re.compile(r"\b(?:fatigue|tiredness|tired|exhaustion|exhausted)\b", re.I)),
     ("Fainting", re.compile(r"\b(?:faint(?:ed|ing)?|passed out|loss of consciousness)\b", re.I)),
@@ -171,7 +177,8 @@ def _hpi_facts(patient_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     patterns: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("Pattern", re.compile(r"\b(?:sudden(?:ly)?|gradual(?:ly)?|came on suddenly)\b", re.I)),
         ("Location", re.compile(r"\b(?:(?:left|right|upper|lower|middle|central|both|one)\s+(?:side(?: of (?:my )?(?:head|stomach|abdomen|chest))?|quadrant|temple|temples|forehead|back of (?:the )?head|abdomen|stomach|belly)|(?:my )?temples|behind (?:my )?eyes|across (?:my )?forehead|top of (?:my )?head|back of (?:my )?head|(?:right|left) side|around (?:my )?(?:belly button|navel)|near (?:my )?(?:navel|belly button))\b", re.I)),
-        ("Character", re.compile(r"\b(?:throbbing|pulsing|sharp|dull|aching|pressure-like|pressure|burning|cramping)\b", re.I)),
+        ("Eye laterality", re.compile(r"\b(?:left|right|both)\s+eyes?\b|\b(?:left|right)\s+eye\b", re.I)),
+        ("Character", re.compile(r"\b(?:throbbing|pulsing|sharp|dull|aching|pressure-like|pressure|burning|cramping|gritty|scratchy)\b", re.I)),
         ("Severity", re.compile(r"\b(?:mild(?:ly)?|moderate(?:ly)?|severe(?:ly)?|(?:\d{1,2})\s*(?:/|out of)\s*10|(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+out of ten)\b", re.I)),
         ("Frequency", re.compile(r"\b(?:constant(?:ly)?|intermittent(?:ly)?|comes and goes|at night|in the morning|every\s+(?:\d+|one|two|few)\s+(?:hours?|days?)|once|twice|several times)\b", re.I)),
         ("Progression", re.compile(r"\b(?:getting worse|worsening|worsened|getting better|improving|improved|stayed the same|unchanged)\b", re.I)),
@@ -271,8 +278,29 @@ def _infer_question_id(question: str, concern: str = "") -> str | None:
     from app.pipeline.clinical_question_bank import matching_complaints
 
     text = question.casefold()
+    if re.search(r"anything else about your condition|anything else.*symptoms", text):
+        return "final_open_question"
     complaints = matching_complaints(concern)
     complaint = complaints[0] if complaints else "fever"
+    if "eye" in text or complaint == "eye_pain":
+        if re.search(r"which eye|affected eye|কোন চোখ", text):
+            return "eye_laterality"
+        if re.search(r"blurred|double|reduced vision|vision changes", text):
+            return "eye_vision"
+        if re.search(r"injury|chemical|contact lens", text):
+            return "eye_injury"
+        if re.search(r"redness|swelling|discharge|watering|itching|sensitivity to light", text):
+            return "eye_appearance"
+        if re.search(r"how severe|severity", text):
+            return "eye_severity"
+        if re.search(r"describe.*eye pain|eye pain.*describe|sharp, burning", text):
+            return "eye_character"
+        if re.search(r"eye pain|similar eye|eye condition", text) and re.search(r"before|previous|first time", text):
+            return "eye_previous"
+        if re.search(r"when did|when .*begin|when .*start|onset", text):
+            return "eye_onset"
+        if re.search(r"headache|other symptoms", text):
+            return "eye_associated"
     if re.search(r"temperature|thermometer|reading|unit", text):
         return f"{complaint}_temperature" if complaint == "fever" else None
     if re.search(r"allerg|sensitivity", text):
@@ -457,6 +485,32 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
                     label, "Conflicting reports", "uncertain", sources, category="clinical_findings"
                 )
 
+        context = answer_contexts.get(str(message.get("id") or ""), {})
+        question_id = context.get("question_id")
+        question_text = str(context.get("source_question") or "")
+        if EXPLICIT_DENIAL.search(text) and question_id in {"eye_vision", "eye_appearance"}:
+            eye_denials = {
+                "eye_vision": ("Blurred vision", "Double vision", "Reduced vision"),
+                "eye_appearance": ("Eye redness", "Eye swelling", "Eye discharge", "Watering eyes", "Eye itching", "Light sensitivity"),
+            }
+            for label in eye_denials[question_id]:
+                relevant = {
+                    "Blurred vision": r"blurred|blurry vision",
+                    "Double vision": r"double vision",
+                    "Reduced vision": r"reduced vision",
+                    "Eye redness": r"redness",
+                    "Eye swelling": r"swelling",
+                    "Eye discharge": r"discharge",
+                    "Watering eyes": r"watering|watery",
+                    "Eye itching": r"itching|itchy",
+                    "Light sensitivity": r"light|sensitivity",
+                }[label]
+                if re.search(relevant, question_text, re.I) and not re.search(relevant, text, re.I):
+                    message_id = message.get("id")
+                    sources = [message_id] if isinstance(message_id, str) else []
+                    symptom_facts[label] = _clinical_fact(
+                        label, "Denied", "denied", sources, category="clinical_findings", question_id=question_id
+                    )
         if re.search(r"\bno\s+(?:other|additional)\s+symptoms\b|\bwithout\s+(?:any\s+)?other\s+symptoms\b", text, re.I):
             message_id = message.get("id")
             previous = symptom_facts.get("Other associated symptoms", {})
@@ -529,7 +583,9 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
             pattern.search(raw) for _, pattern in SYMPTOMS
         ):
             continue
-        compact = _compact_value(label, raw)
+        if question_id == "eye_previous" and re.search(r"\b(?:no|never|first time|not before)\b", raw, re.I):
+            label, raw, response_status = "Previous episodes", "None reported", "denied"
+        compact = "Denied" if response_status == "denied" else _compact_value(label, raw)
         additional[label] = _clinical_fact(
             label,
             compact,
@@ -1026,6 +1082,9 @@ def format_clinical_summary(facts: dict[str, Any]) -> str:
         "",
         "Relevant Medical History:",
         bullets(history, "Not yet obtained."),
+        "",
+        "Previous Episodes:",
+        bullets([item["value"] for item in prior_facts], "Not yet established."),
         "",
         "Current Medications:",
         bullets(medications, "Not yet obtained."),

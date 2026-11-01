@@ -115,12 +115,16 @@ class PipelineModuleTests(unittest.TestCase):
             "It is dry and worse at night.",
         ):
             result = self.answer(visit_id, answer)
+        self.assertEqual(result["progress"]["status"], "collecting")
+        self.assertIn("anything else about your condition", result["next_question"].casefold())
+        self.assertIsNone(result["draft_report"])
+        result = self.answer(visit_id, "No, that's all.")
         self.assertEqual(result["progress"]["status"], "completed")
         self.assertEqual(result["progress"]["completion_reason"], "clinical_coverage")
         self.assertIsNone(result["next_question"])
         self.assertIsNotNone(result["draft_report"])
         asked, covered, escalated = self.read_state(visit_id)
-        self.assertEqual(asked, ["cough_onset", "cough_breathing", "cough_associated", "cough_warning_signs", "cough_previous", "common_medical_history", "common_medications", "common_allergies", "cough_character"])
+        self.assertEqual(asked, ["cough_onset", "cough_breathing", "cough_associated", "cough_warning_signs", "cough_previous", "common_medical_history", "common_medications", "common_allergies", "cough_character", "final_open_question"])
         self.assertEqual(len(asked), len(set(asked)))
         self.assertIn("cough_breathing", covered)
         self.assertEqual(self.client.get(f"/conversations/{visit_id}").json()["progress"], result["progress"])

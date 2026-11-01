@@ -67,6 +67,22 @@ def _domain(
 
 
 CLINICAL_QUESTION_BANK: dict[str, dict[str, Any]] = {
+    "eye_pain": {
+        "label": "Eye pain",
+        "terms": (r"\beye pain\b", r"\b(?:pain|ache) in (?:my |the )?(?:(?:left|right|both) )?eye\b", r"\b(?:my |the )?eye (?:hurts?|is aching)\b", r"\bocular pain\b", r"\beyeache\b"),
+        "completion_domains": ("eye_onset", "eye_laterality", "eye_severity", "eye_vision", "eye_injury", "eye_previous"),
+        "domains": (
+            _domain("eye_onset", "Onset and course", 100, "When did the eye pain begin, and has it changed since then?", "চোখের ব্যথা কখন শুরু হয়েছে, এবং এরপর বদলেছে কি?", ("Onset and course",)),
+            _domain("eye_vision", "Vision changes", 99, "Have you noticed blurred, double, or reduced vision in the affected eye?", "আক্রান্ত চোখে ঝাপসা, দ্বৈত, বা কম দৃষ্টি হয়েছে কি?", ("Vision changes explicitly reported or denied",), ("Blurred vision", "Double vision", "Reduced vision")),
+            _domain("eye_laterality", "Affected eye", 96, "Which eye is affected: the left, the right, or both?", "কোন চোখে সমস্যা—বাম, ডান, নাকি দুই চোখেই?", ("Eye laterality as reported",)),
+            _domain("eye_injury", "Injury and contact lens use", 92, "Was there any eye injury or chemical exposure, and do you wear contact lenses?", "চোখে আঘাত বা রাসায়নিক কিছু লেগেছিল কি, এবং আপনি কি কনট্যাক্ট লেন্স ব্যবহার করেন?", ("Eye injury, exposure, and contact lens use as reported",), ("Eye injury", "Chemical exposure")),
+            _domain("eye_severity", "Pain severity", 90, "How severe is the eye pain at its worst?", "চোখের ব্যথা সবচেয়ে বেশি হলে কতটা তীব্র?", ("Patient-reported severity",)),
+            _domain("eye_appearance", "Associated eye symptoms", 88, "Have you noticed redness, swelling, discharge, watering, itching, or sensitivity to light?", "চোখ লাল হওয়া, ফোলা, স্রাব, পানি পড়া, চুলকানি, বা আলোতে সংবেদনশীলতা হয়েছে কি?", ("Associated eye symptoms explicitly reported or denied",)),
+            _domain("eye_character", "Pain character", 84, "How would you describe the eye pain, such as aching, sharp, burning, or gritty?", "চোখের ব্যথা কেমন—যেমন ব্যথাযুক্ত, ধারালো, জ্বালাপোড়া, বা খচখচে?", ("Pain character as described",)),
+            _domain("eye_associated", "Other associated symptoms", 72, "Have you had a headache or any other symptoms along with the eye pain?", "চোখের ব্যথার সঙ্গে মাথাব্যথা বা অন্য কোনো লক্ষণ হয়েছে কি?", ("Other associated symptoms",)),
+            _domain("eye_previous", "Previous episodes or eye conditions", 68, "Have you had similar eye pain or any eye condition before?", "আগে কি একই ধরনের চোখের ব্যথা বা চোখের কোনো সমস্যা হয়েছে?", ("Previous episodes and eye conditions",)),
+        ),
+    },
     "fever": {
         "label": "Fever",
         "terms": (r"\bfever\b", r"\bhigh temperature\b", r"জ্বর"),
@@ -226,6 +242,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
                 "abdominal_pain": "abdominal_onset",
                 "cough": "cough_onset",
                 "chest_discomfort": "chest_onset",
+                "eye_pain": "eye_onset",
                 "mental_health": "mental_onset",
             }[complaint_id])
     severity_reported = bool(re.search(
@@ -238,7 +255,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
     ))
     location_reported = bool(re.search(
         r"\b(?:upper|lower|left|right|middle|central)\s+(?:side|abdomen|stomach|belly|quadrant)|"
-        r"\b(?:right|left) side\b|\b(?:one|both) sides?\b|\b(?:temples?|forehead|behind (?:my )?eyes|around (?:my )?(?:belly button|navel)|near (?:my )?(?:navel|belly button))\b",
+        r"\b(?:right|left) side\b|\b(?:one|both) sides?\b|\b(?:left|right|both) eyes?\b|\b(?:temples?|forehead|behind (?:my )?eyes|around (?:my )?(?:belly button|navel)|near (?:my )?(?:navel|belly button))\b",
         value,
     ))
     pattern_or_course = bool(re.search(
@@ -261,13 +278,19 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
         }.get(complaint_id, ())
         if severity_reported:
             covered.update(severity_domains)
+            if complaint_id == "eye_pain":
+                covered.add("eye_severity")
         if character_reported:
             covered.update(character_domains)
+            if complaint_id == "eye_pain":
+                covered.add("eye_character")
         if location_reported:
             covered.update({
                 "headache": ("headache_location",),
                 "abdominal_pain": ("abdominal_location",),
             }.get(complaint_id, ()))
+            if complaint_id == "eye_pain":
+                covered.add("eye_laterality")
         if pattern_or_course:
             covered.update({
                 "fever": ("fever_pattern",),
@@ -275,6 +298,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
                 "abdominal_pain": ("abdominal_pattern",),
                 "cough": ("cough_character",),
                 "chest_discomfort": (),
+                "eye_pain": (),
                 "mental_health": (),
             }[complaint_id])
     if "abdominal_pain" in matching_complaints(complaint) and re.search(
@@ -285,6 +309,17 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
     has_temperature = bool(re.search(r"\b(?:temperature|temp(?:erature)?\s*(?:of|was|is|reached))\b|\b\d+(?:\.\d+)?\s*°?\s*(?:c|celsius|f|fahrenheit)\b|\b\d{2,3}(?:\.\d+)?\s*degrees?\b", value))
     if has_temperature and "fever" in matching_complaints(complaint):
         covered.add("fever_temperature")
+    if "eye_pain" in matching_complaints(complaint):
+        eye_domains = {
+            r"\b(?:blurred|blurry|double|reduced|loss of) vision\b": "eye_vision",
+            r"\b(?:redness|red eye|swelling|discharge|watering|watery|itching|light sensitivity|sensitivity to light|gritty|foreign[- ]body sensation)\b": "eye_appearance",
+            r"\b(?:eye injury|injured my eye|hit (?:my )?eye|chemical exposure|contact lenses?)\b": "eye_injury",
+        }
+        for pattern, domain_id in eye_domains.items():
+            if re.search(pattern, value):
+                covered.add(domain_id)
+        if re.search(r"\b(?:first time|never (?:had|experienced)|not before|no previous|no history of)\b", value):
+            covered.add("eye_previous")
     if re.search(r"\bno\s+(?:other|additional)\s+symptoms\b|\bwithout\s+(?:any\s+)?other\s+symptoms\b", value):
         for complaint_id in matching_complaints(complaint):
             domain_id = {
@@ -338,6 +373,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
         "abdominal_pain": ("abdominal_warning_signs", r"\b(?:blood in (?:the )?(?:stool|vomit)|fainting|rapidly worsening pain)\b"),
         "cough": ("cough_warning_signs", r"\b(?:blood when coughing|rapidly worsening breathing)\b"),
         "chest_discomfort": ("chest_warning_signs", r"\b(?:breathlessness|sweating|nausea|dizziness|discomfort spreading)\b"),
+        "eye_pain": ("eye_warning_signs", r"\b(?:sudden vision loss|chemical exposure|penetrating eye injury)\b"),
         "mental_health": ("mental_safety", r"\b(?:suicidal thoughts?|thoughts? of (?:hurting|harming) (?:myself|someone else))\b"),
     }
     for complaint_id in matching_complaints(complaint):

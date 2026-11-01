@@ -9,6 +9,16 @@ from app.pipeline.clinical_question_bank import (
 from app.pipeline.intake_state import FALLBACK_RELEVANCE_THRESHOLD, MAX_QUESTIONS, IntakeState
 
 
+FINAL_OPEN_QUESTION_ID = "final_open_question"
+FINAL_OPEN_QUESTION: dict[str, str] = {
+    "id": FINAL_OPEN_QUESTION_ID,
+    "key": "additional_information",
+    "fact_id": FINAL_OPEN_QUESTION_ID,
+    "label": "Additional information",
+    "en": "Thank you for your patience. Is there anything else about your condition or symptoms that you would like to tell us?",
+    "bn": "আপনার ধৈর্যের জন্য ধন্যবাদ। আপনার অবস্থা বা উপসর্গ সম্পর্কে আর কিছু কি আমাদের জানাতে চান?",
+}
+
 MAIN_CONCERN_QUESTION: dict[str, str] = {
     "id": "main_concern",
     "key": "mainConcern",
@@ -120,6 +130,7 @@ QUESTIONS: list[dict[str, str]] = [
 REQUIRED_FACT_IDS = frozenset()
 QUESTION_BY_ID = {question["id"]: question for question in QUESTIONS}
 QUESTION_BY_ID[MAIN_CONCERN_QUESTION["id"]] = MAIN_CONCERN_QUESTION
+QUESTION_BY_ID[FINAL_OPEN_QUESTION_ID] = FINAL_OPEN_QUESTION
 for _domain in all_question_domains():
     QUESTION_BY_ID[_domain["id"]] = {
         **_domain,

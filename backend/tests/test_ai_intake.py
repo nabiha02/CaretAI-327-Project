@@ -105,9 +105,20 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "common_medical_history": "No existing conditions, hospital stays, operations, or relevant family history.",
             "common_medications": "No current medicines or supplements, and I took no medicine for this problem.",
             "common_allergies": "No known allergies.",
+            "eye_onset": "It began yesterday and is unchanged.",
+            "eye_laterality": "Right eye.",
+            "eye_vision": "No blurred, double, or reduced vision.",
+            "eye_injury": "No injury, chemical exposure, or contact lens use.",
+            "eye_severity": "Moderate, about 4 out of 10.",
+            "eye_previous": "No, this is the first time.",
+            "eye_appearance": "No redness, swelling, discharge, watering, itching, or light sensitivity.",
+            "eye_character": "It is a mild burning ache.",
+            "eye_associated": "No headache or other symptoms.",
         }
         if question_id == "fever_temperature" and "39" in concern:
             return "39 C measured last night."
+        if question_id == "final_open_question":
+            return "No, that's all."
         return answers.get(question_id, "I do not have any other relevant information about that.")
 
     def finish_local_interview(self, visit_id, turn, overrides=None):
@@ -223,8 +234,8 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             f"/visits/{visit_id}/confirm",
             json={"reviewed_fields": {"Main concern": "I am having fever for 3 days"}},
         )
-        self.assertEqual(confirmed.status_code, 200, confirmed.text)
-        self.assertTrue(confirmed.json()["visit"]["review"]["patientConfirmed"])
+        self.assertEqual(confirmed.status_code, 409, confirmed.text)
+        self.assertFalse(self.client.get(f"/conversations/{visit_id}").json()["visit"]["review"].get("patientConfirmed", False))
 
     async def test_semantic_location_repeat_is_rejected_and_fallback_moves_to_onset(self):
         state = IntakeState(
@@ -648,7 +659,7 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         followups = [
             {"topic": "fever_neurologic_warning", "question": "Any neck stiffness, confusion, or unusual drowsiness?"},
             {"topic": "fever_associated", "question": "What other symptoms have occurred with the fever?"},
-            {"action": "complete_interview", "completion": True},
+            *([{"action": "complete_interview", "completion": True}] * 40),
         ]
         with (
             patch(
@@ -670,6 +681,16 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 f"/conversations/{visit_id}/messages",
                 json={"text": "No other symptoms. Actually, the maximum was 38 C, not 39 C."},
             ).json()
+            for _ in range(30):
+                if self.asked_ids(visit_id)[-1] == "final_open_question":
+                    break
+                final = self.client.post(
+                    f"/conversations/{visit_id}/messages", json={"text": "I don't know."}
+                ).json()
+            self.assertIn("anything else about your condition", final["next_question"].casefold())
+            final = self.client.post(
+                f"/conversations/{visit_id}/messages", json={"text": "No, that's all."}
+            ).json()
 
         temperatures = [item["value"] for item in final["visit"]["clinicalFacts"]["additionalInformation"] if "temperature" in item["label"].lower()]
         self.assertEqual(temperatures, ["38 °C"])
@@ -685,6 +706,59 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("39 C", patient_text)
         self.assertTrue(any("Actually, the maximum was 38 C, not 39 C." in text for text in patient_text))
         self.assertIn("38 °C", confirmed.json()["report"]["summary"])
+
+    async def test_eye_pain_final_open_question_facts_and_confirmation(self):
+        turn = self.client.post(
+            "/conversations", json={"main_concern": "I am having eye pain."}
+        ).json()
+        visit_id = turn["visit"]["id"]
+        self.assertEqual(turn["visit"]["mainConcern"], "Eye pain")
+        self.assertIn("eye", turn["next_question"].casefold())
+
+        for _ in range(30):
+            if self.asked_ids(visit_id)[-1] == "final_open_question":
+                break
+            question_id = self.asked_ids(visit_id)[-1]
+            answer = self.answer_for_question(question_id, turn["visit"]["mainConcern"])
+            response = self.client.post(f"/conversations/{visit_id}/messages", json={"text": answer})
+            self.assertEqual(response.status_code, 200, response.text)
+            turn = response.json()
+        self.assertEqual(self.asked_ids(visit_id)[-1], "final_open_question")
+        self.assertFalse(turn["progress"]["completed"])
+        self.assertIn("anything else about your condition", turn["next_question"].casefold())
+        blocked = self.client.post(f"/visits/{visit_id}/confirm", json={"reviewed_fields": {}})
+        self.assertEqual(blocked.status_code, 409)
+
+        turn = self.client.post(
+            f"/conversations/{visit_id}/messages", json={"text": "My right eye is watering too."}
+        ).json()
+        self.assertIn("Watering eyes", turn["visit"]["clinicalFacts"]["reportedSymptoms"])
+        for _ in range(5):
+            if turn["progress"]["completed"]:
+                break
+            question_id = self.asked_ids(visit_id)[-1]
+            turn = self.client.post(
+                f"/conversations/{visit_id}/messages",
+                json={"text": self.answer_for_question(question_id, turn["visit"]["mainConcern"])},
+            ).json()
+        self.assertTrue(turn["progress"]["completed"])
+        detail = self.client.get(f"/conversations/{visit_id}").json()
+        final_question = "Thank you for your patience. Is there anything else about your condition or symptoms that you would like to tell us?"
+        self.assertEqual(sum(message["text"] == final_question for message in detail["messages"]), 1)
+        self.assertIn("Previous Episodes:", turn["visit"]["summary"])
+        final_row = next(row for row in turn["visit"]["clinicalFacts"]["questionAnswerHistory"] if row["question_id"] == "final_open_question")
+        self.assertEqual(final_row["patient_answer"], "My right eye is watering too.")
+        self.assertTrue(final_row["evidence_reference"]["patient_message_id"])
+
+        confirmed = self.client.post(
+            f"/visits/{visit_id}/confirm",
+            json={"reviewed_fields": {"Main concern": "Right eye pain"}},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["visit"]["mainConcern"], "Eye pain")
+        transcript = self.client.get(f"/conversations/{visit_id}").json()["messages"]
+        self.assertTrue(any(message["text"] == "I am having eye pain." for message in transcript))
+        self.assertTrue(any(message["text"] == "My right eye is watering too." for message in transcript))
 
     async def test_mental_health_denial_does_not_escalate_but_plan_still_does(self):
         safety_question = {

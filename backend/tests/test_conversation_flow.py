@@ -74,6 +74,12 @@ class ConversationFlowTests(unittest.TestCase):
             final = response.json()
 
         self.assertEqual(final["progress"]["answered"], 9)
+        self.assertEqual(final["progress"]["status"], "collecting")
+        self.assertIn("anything else about your condition", final["next_question"].casefold())
+        self.assertIsNone(final["draft_report"])
+        final = self.client.post(
+            f"/conversations/{visit_id}/messages", json={"text": "No, that's all."}
+        ).json()
         self.assertEqual(final["progress"]["status"], "completed")
         self.assertEqual(final["progress"]["completion_reason"], "clinical_coverage")
         report = final["draft_report"]
@@ -95,7 +101,7 @@ class ConversationFlowTests(unittest.TestCase):
 
         saved = self.client.get(f"/conversations/{visit_id}")
         self.assertEqual(saved.status_code, 200)
-        self.assertEqual(len(saved.json()["messages"]), 20)
+        self.assertEqual(len(saved.json()["messages"]), 22)
         listed = self.client.get(f"/reports/?visit_id={visit_id}&status=Draft")
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.json()), 1)
@@ -164,6 +170,19 @@ class ConversationFlowTests(unittest.TestCase):
         self.assertEqual(draft_before.status_code, 201, draft_before.text)
         original_report_id = draft_before.json()["report"]["id"]
 
+        turn = self.client.get(f"/conversations/{visit_id}").json()
+        for _ in range(30):
+            if turn["messages"][-1]["text"].startswith("Thank you for your patience"):
+                break
+            response = self.client.post(
+                f"/conversations/{visit_id}/messages", json={"text": "I don't know."}
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            turn = self.client.get(f"/conversations/{visit_id}").json()
+        self.assertTrue(turn["messages"][-1]["text"].startswith("Thank you for your patience"))
+        completed = self.client.post(f"/conversations/{visit_id}/messages", json={"text": "No, that's all."})
+        self.assertEqual(completed.status_code, 200, completed.text)
+
         confirmation = self.client.post(
             f"/visits/{visit_id}/confirm",
             json={"reviewed_fields": {"Main concern": "Headache, corrected", "Timeline": "Since this morning"}},
@@ -180,7 +199,8 @@ class ConversationFlowTests(unittest.TestCase):
 
         reloaded = self.client.get(f"/conversations/{visit_id}").json()
         self.assertEqual(reloaded["messages"][0]["text"], "Headache reported today")
-        self.assertEqual(len(reloaded["messages"]), 4)
+        self.assertGreater(len(reloaded["messages"]), 4)
+        self.assertTrue(any(message["text"] == "No, that's all." for message in reloaded["messages"]))
         visits = self.client.get("/visits/").json()
         self.assertEqual(visits[0]["id"], visit_id)
         self.assertTrue(visits[0]["review"]["patientConfirmed"])

@@ -1,6 +1,7 @@
 """Coordinate adaptive questions, safety stops, and SQLite-backed drafts."""
 
 import logging
+import re
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -23,6 +24,8 @@ from app.pipeline.fact_extraction import (
 from app.pipeline.intake_state import FALLBACK_RELEVANCE_THRESHOLD, IntakeState
 from app.pipeline.question_deduplication import build_question_history, is_semantic_duplicate
 from app.pipeline.question_selection import (
+    FINAL_OPEN_QUESTION,
+    FINAL_OPEN_QUESTION_ID,
     MAIN_CONCERN_QUESTION,
     QUESTION_BY_ID,
     adaptive_fallback_suggestion,
@@ -59,7 +62,20 @@ def _select_turn_question(
     conversation: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str] | None, str | None]:
     history = build_question_history(conversation or [], state.asked_question_ids)
-    eligible_by_id = {item["id"]: item for item in eligible_questions(state, main_concern)}
+    candidate_questions = list(eligible_questions(state, main_concern))
+    if FINAL_OPEN_QUESTION_ID in state.asked_question_ids:
+        from app.pipeline.clinical_question_bank import matching_complaints
+
+        seen = {item["id"] for item in candidate_questions}
+        for message in conversation or []:
+            if message.get("author") not in {"Patient", "Caregiver"} or not isinstance(message.get("text"), str):
+                continue
+            for complaint_id in matching_complaints(message["text"]):
+                for item in domains_for_concern(complaint_id):
+                    if item["id"] not in seen and item["id"] not in state.asked_question_ids and item["id"] not in state.covered_fact_ids:
+                        candidate_questions.append(item)
+                        seen.add(item["id"])
+    eligible_by_id = {item["id"]: item for item in candidate_questions}
     if isinstance(suggestion, dict) and suggestion.get("action") == "complete_interview":
         required_ids = set(completion_domain_ids(main_concern))
         eligible_by_id = {
@@ -199,6 +215,14 @@ def _state_fields(state: IntakeState) -> dict[str, Any]:
     }
 
 
+def _no_additional_information(text: str) -> bool:
+    return bool(re.fullmatch(
+        r"\s*(?:no(?:[, ]+(?:that's all|that is all|nothing else|no further information))?|nope|nothing else|that's all|that is all|all done|no further information|nothing to add)[.!\s]*",
+        text,
+        re.I,
+    ))
+
+
 def _completion_text(language: str, at_limit: bool = False) -> str:
     if language == "বাংলা":
         return (
@@ -251,12 +275,14 @@ def start_conversation(
             suggestion.get("action") == "complete_interview" or suggestion.get("completion") is True
         )
         if completion_requested and state.clinical_coverage["completion_ready"]:
-            question, suggested_text = None, None
+            question, suggested_text = FINAL_OPEN_QUESTION, question_text(FINAL_OPEN_QUESTION, language)
         else:
             question, suggested_text = _select_turn_question(
                 state, language, suggestion, concern,
                 conversation=[{"author": "Patient", "text": original_opening}],
             )
+            if question is None and state.clinical_coverage["completion_ready"]:
+                question, suggested_text = FINAL_OPEN_QUESTION, question_text(FINAL_OPEN_QUESTION, language)
     if safety.urgent:
         state = state.escalate()
     elif question is not None:
@@ -392,7 +418,38 @@ def record_patient_message(
 
     pending_id = state.pending_question_id
     question = QUESTION_BY_ID.get(pending_id) if pending_id else None
-    if question is None:
+    if pending_id == FINAL_OPEN_QUESTION_ID and question is not None:
+        final_fact = extract_fact(question, text)
+        if _no_additional_information(text):
+            updates = apply_fact(visit, extract_fact(None, text), patient_message.get("id"))
+            next_state = state.record_answer(()).finish()
+            assistant_text = _completion_text(visit["language"])
+            next_question = None
+        else:
+            updates = apply_fact(visit, final_fact, patient_message.get("id"))
+            concern = str(visit.get("mainConcern") or state.main_concern)
+            next_state = state.record_answer(final_fact.covered_fact_ids)
+            next_state = next_state.cover(explicit_coverage_ids(concern, text))
+            next_state = replace(next_state, main_concern=concern)
+            if safety.urgent:
+                next_state = next_state.escalate()
+                assistant_text = safety.response or ""
+                next_question = None
+            else:
+                next_question_data, suggested_text = _select_turn_question(
+                    next_state, visit["language"], ai_question, concern,
+                    conversation=[*messages, patient_message],
+                )
+                if next_question_data is None:
+                    next_state = next_state.finish()
+                    assistant_text = _completion_text(visit["language"])
+                    next_question = None
+                else:
+                    next_state = next_state.mark_asked(next_question_data["id"])
+                    assistant_text = suggested_text or question_text(next_question_data, visit["language"])
+                    next_question = assistant_text
+        update_visit(connection, visit_id, {**updates, **_state_fields(next_state)})
+    elif question is None:
         next_state = state.finish()
         update_visit(connection, visit_id, _state_fields(next_state))
         assistant_text = _completion_text(visit["language"], at_limit=True)
@@ -454,23 +511,35 @@ def record_patient_message(
                 suggestion.get("action") == "complete_interview" or suggestion.get("completion") is True
             )
             if completion_requested and next_state.clinical_coverage["completion_ready"]:
-                next_state = next_state.finish()
-                assistant_text = _completion_text(visit["language"])
-                next_question = None
-                logger.info("displayed_question origin=none reason=clinical_coverage_sufficient")
+                if FINAL_OPEN_QUESTION_ID not in next_state.asked_question_ids:
+                    next_state = next_state.mark_asked(FINAL_OPEN_QUESTION_ID)
+                    assistant_text = question_text(FINAL_OPEN_QUESTION, visit["language"])
+                    next_question = assistant_text
+                    logger.info("displayed_question origin=final_open_question reason=clinical_coverage_sufficient")
+                else:
+                    next_state = next_state.finish()
+                    assistant_text = _completion_text(visit["language"])
+                    next_question = None
+                    logger.info("displayed_question origin=none reason=clinical_coverage_sufficient")
             else:
                 next_question_data, suggested_text = _select_turn_question(
                     next_state, visit["language"], suggestion, concern,
                     conversation=[*messages, patient_message],
                 )
                 if next_question_data is None:
-                    next_state = next_state.finish()
-                    assistant_text = _completion_text(
-                        visit["language"],
-                        at_limit=not next_state.clinical_coverage["completion_ready"],
-                    )
-                    next_question = None
-                    logger.info("displayed_question origin=none reason=no_relevant_domain")
+                    if next_state.clinical_coverage["completion_ready"] and FINAL_OPEN_QUESTION_ID not in next_state.asked_question_ids:
+                        next_state = next_state.mark_asked(FINAL_OPEN_QUESTION_ID)
+                        assistant_text = question_text(FINAL_OPEN_QUESTION, visit["language"])
+                        next_question = assistant_text
+                        logger.info("displayed_question origin=final_open_question reason=no_relevant_domain")
+                    else:
+                        next_state = next_state.finish()
+                        assistant_text = _completion_text(
+                            visit["language"],
+                            at_limit=not next_state.clinical_coverage["completion_ready"],
+                        )
+                        next_question = None
+                        logger.info("displayed_question origin=none reason=no_relevant_domain")
                 else:
                     next_state = next_state.mark_asked(next_question_data["id"])
                     assistant_text = suggested_text or question_text(next_question_data, visit["language"])

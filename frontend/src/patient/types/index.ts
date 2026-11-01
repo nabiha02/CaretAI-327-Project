@@ -76,7 +76,7 @@ export type VisitRecord = {
   reportedInformation: string[];
   quotes: string[];
   summary: string;
-  notMentioned: { label: string; value: string }[];
+  notMentioned: { label: string; value: string; question_id?: string; status?: string; source_message_id?: string }[];
   clinicalFacts?: {
     chiefConcern: string;
     reportedSymptoms: string[];

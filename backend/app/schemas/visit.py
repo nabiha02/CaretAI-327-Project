@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field
 class ReportedInfo(BaseModel):
     label: str = Field(..., min_length=1)
     value: str = Field(..., min_length=1)
+    question_id: Optional[str] = None
+    status: Optional[str] = None
+    source_message_id: Optional[str] = None
 
 
 class ReviewStatus(BaseModel):

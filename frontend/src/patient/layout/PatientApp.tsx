@@ -764,6 +764,12 @@ export default function App() {
 
   const finishConsultation = () => {
     if (reviewTransitionInProgress.current) return;
+    if (!followupParentId && !conversationProgress.completed && !conversationProgress.stopped_for_safety) {
+      notify(consultationLanguage === "বাংলা"
+        ? "সাক্ষাৎকার সম্পূর্ণ করতে CARETAI-এর শেষ প্রশ্নের উত্তর দিন।"
+        : "Please answer CARETAI’s final question before moving to confirmation.");
+      return;
+    }
     stopVoiceCall();
     if (!followupParentId) {
       const visitId = activeVisitIdRef.current;
