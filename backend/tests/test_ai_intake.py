@@ -203,6 +203,48 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "Headache, patient-confirmed",
         )
 
+    async def test_abdominal_answers_are_synchronized_through_patient_confirmation(self):
+        started = self.client.post("/conversations", json={"main_concern": "I have stomach pain."})
+        self.assertEqual(started.status_code, 201, started.text)
+        visit_id = started.json()["visit"]["id"]
+        final = self.finish_local_interview(visit_id, started.json(), overrides={
+            "abdominal_onset": "This morning.",
+            "abdominal_location": "On the right side.",
+            "abdominal_severity": "About 7.",
+            "abdominal_character": "It feels like twisting.",
+            "abdominal_associated": "I feel nauseous, but no vomiting or diarrhea.",
+            "abdominal_previous": "No, this is the first time.",
+            "common_medications": "No.",
+            "common_allergies": "Yes, I have a dust allergy.",
+        })
+        self.assertEqual(final["progress"]["status"], "completed")
+        self.assertIn("final_open_question", self.asked_ids(visit_id))
+        conversation = self.client.get(f"/conversations/{visit_id}").json()
+        assistant_questions = [message["text"].casefold() for message in conversation["messages"] if message["author"] == "CARETAI"]
+        self.assertTrue(any("anything else" in question for question in assistant_questions))
+
+        confirmation = self.client.post(
+            f"/visits/{visit_id}/confirm",
+            json={"reviewed_fields": {"Main concern": "Abdominal pain"}},
+        )
+        self.assertEqual(confirmation.status_code, 200, confirmation.text)
+        confirmed = confirmation.json()
+        self.assertTrue(confirmed["visit"]["review"]["patientConfirmed"])
+        confirmed_facts = confirmed["visit"]["clinicalFacts"]
+        by_label = {item["label"]: item for item in confirmed_facts["facts"]}
+        unknown = {item["label"]: item for item in confirmed_facts["unknownInformation"]}
+        self.assertEqual(by_label["Severity"]["value"], "7/10")
+        self.assertEqual(by_label["Character"]["value"], "Twisting/cramping sensation")
+        self.assertEqual(by_label["Current medicines"]["value"], "None reported")
+        self.assertEqual(by_label["Known allergies"]["value"], "Dust")
+        self.assertIn("Nausea", confirmed_facts["reportedSymptoms"])
+        self.assertIn("Vomiting", confirmed_facts["deniedSymptoms"])
+        self.assertIn("Diarrhea", confirmed_facts["deniedSymptoms"])
+        self.assertEqual(unknown["Constipation"]["status"], "unanswered")
+        self.assertIn('Patient: "About 7."', confirmed["report"]["summary"])
+        self.assertIn("Severity: 7/10", confirmed["report"]["summary"])
+        self.assertIn("Nausea", confirmed["report"]["summary"])
+
     async def test_greeting_is_not_the_main_concern_and_fever_gets_adaptive_followup(self):
         started = self.client.post("/conversations", json={"main_concern": "hi"})
         self.assertEqual(started.status_code, 201, started.text)

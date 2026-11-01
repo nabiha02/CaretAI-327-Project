@@ -22,7 +22,7 @@ from app.pipeline.fact_extraction import (
 )
 from app.pipeline.intake_state import IntakeState, MAX_QUESTIONS
 from app.pipeline.question_deduplication import is_semantic_duplicate
-from app.pipeline.question_selection import QUESTIONS, REQUIRED_FACT_IDS, select_next_question
+from app.pipeline.question_selection import QUESTION_BY_ID, QUESTIONS, REQUIRED_FACT_IDS, select_next_question
 from app.pipeline.safety_checks import assess_safety
 
 
@@ -130,7 +130,7 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/conversations/{visit_id}").json()["progress"], result["progress"])
         self.assertFalse(escalated)
 
-    def test_incomplete_answers_remain_unknown_and_do_not_repeat(self):
+    def test_uncertain_answers_remain_distinct_and_do_not_repeat(self):
         started = self.start()
         visit_id = started["visit"]["id"]
         result = None
@@ -143,7 +143,8 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertIsNone(result["draft_report"])
         coverage = result["progress"]["coverage"]
         self.assertFalse(coverage["completion_ready"])
-        self.assertEqual(coverage["domains"]["cough_onset"], "unknown")
+        self.assertEqual(coverage["domains"]["cough_onset"], "uncertain")
+        self.assertEqual(coverage["clinical_domains"]["cough_onset"], "uncertain")
         self.assertEqual(coverage["domains"]["cough_warning_signs"], "not_covered")
         detail = self.client.get(f"/conversations/{visit_id}").json()
         prompts = [message["text"] for message in detail["messages"] if message["author"] == "CARETAI"]
@@ -271,10 +272,21 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertEqual(domains["abdominal_character"], "not_assessed")
         self.assertEqual(domains["abdominal_duration"], "not_assessed")
 
+        status_state = IntakeState(
+            main_concern="Abdominal pain",
+            unknown_domain_ids=frozenset({"abdominal_onset"}),
+            uncertain_domain_ids=frozenset({"abdominal_location"}),
+        ).clinical_coverage
+        self.assertEqual(status_state["domains"]["abdominal_onset"], "unknown")
+        self.assertEqual(status_state["clinical_domains"]["abdominal_onset"], "unknown")
+        self.assertEqual(status_state["clinical_domains"]["abdominal_location"], "uncertain")
+
         question = next(item for item in QUESTIONS if item["id"] == "severity")
         uncertain = extract_fact(question, "Maybe about 5 out of 10.")
         self.assertEqual(uncertain.response_status, "uncertain")
         self.assertEqual(uncertain.covered_fact_ids, ())
+        self.assertEqual(extract_fact(question, "I am not sure.").response_status, "uncertain")
+        self.assertFalse(is_unknown_answer("I am not sure."))
         unanswered = extract_fact(question, "I have no other information.")
         self.assertEqual(unanswered.response_status, "unanswered")
 
@@ -425,6 +437,145 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertEqual(by_label["Known allergies"]["value"], "penicillin")
         self.assertIn("Headache", facts["reportedSymptoms"])
         self.assertIn("Neck stiffness", facts["reportedSymptoms"])
+
+    def test_paired_answers_recover_legacy_unanswered_domains_and_sync_summary(self):
+        exchanges = [
+            ("abdominal_onset", "When did the pain begin?", "This morning."),
+            ("abdominal_location", "Where exactly is the abdominal pain?", "On the right side."),
+            ("abdominal_severity", "How severe is your abdominal pain at its worst, from 0 to 10?", "About 7."),
+            ("abdominal_character", "How would you describe the pain?", "It feels like twisting."),
+            ("abdominal_associated", "Are you experiencing nausea, vomiting, constipation, or diarrhea?", "I feel nauseous, but no vomiting or diarrhea."),
+            ("abdominal_previous", "Have you experienced this before?", "No, this is the first time."),
+            ("common_medications", "Are you currently taking any medication?", "No."),
+            ("common_allergies", "Do you have any known allergies?", "Yes, I have a dust allergy."),
+        ]
+        messages = [{"id": "opening", "author": "Patient", "text": "I have stomach pain."}]
+        details = []
+        for index, (question_id, question_text, answer) in enumerate(exchanges, start=1):
+            assistant_id = f"assistant-{index}"
+            patient_id = f"patient-{index}"
+            messages.extend([
+                {"id": assistant_id, "author": "CARETAI", "text": question_text},
+                {"id": patient_id, "author": "Patient", "text": answer},
+            ])
+            if question_id == "abdominal_severity":
+                # Legacy saved fields can lack a question ID and retain a stale unanswered status.
+                details.append({"label": "Pain severity", "value": answer, "status": "unanswered", "source_message_id": patient_id})
+            elif question_id == "abdominal_character":
+                details.append({"label": "Pain character", "value": answer, "status": "unanswered", "question_id": question_id, "source_message_id": patient_id})
+            else:
+                extracted = extract_fact(QUESTION_BY_ID[question_id], answer)
+                details.append({
+                    "label": QUESTION_BY_ID[question_id]["label"],
+                    "value": answer,
+                    "status": extracted.response_status,
+                    "question_id": question_id,
+                    "source_message_id": patient_id,
+                })
+        details.append({"label": "Urinary symptoms", "value": "Not yet asked", "status": "not_asked", "question_id": "abdominal_urinary"})
+        original_messages = [dict(message) for message in messages]
+        visit = {"mainConcern": "I have stomach pain.", "language": "English", "notMentioned": details}
+
+        severity_answer = extract_fact(QUESTION_BY_ID["abdominal_severity"], "About 7.")
+        self.assertEqual(severity_answer.response_status, "reported")
+        self.assertIn("abdominal_severity", severity_answer.covered_fact_ids)
+        self.assertEqual(extract_fact(QUESTION_BY_ID["abdominal_severity"], "Maybe 8 out of 10.").response_status, "uncertain")
+        self.assertEqual(extract_fact(QUESTION_BY_ID["abdominal_severity"], "I don't know").response_status, "unknown")
+        self.assertEqual(extract_fact(QUESTION_BY_ID["abdominal_severity"], "I prefer not to answer").response_status, "declined")
+        self.assertEqual(extract_fact(QUESTION_BY_ID["abdominal_severity"], "What do you mean?").response_status, "unanswered")
+        self.assertEqual(extract_fact(QUESTION_BY_ID["common_medications"], "No.").response_status, "denied")
+
+        facts = extract_clinical_facts(visit, messages)
+        by_label = {item["label"]: item for item in facts["facts"]}
+        unknown = {item["label"]: item for item in facts["unknownInformation"]}
+        self.assertEqual(by_label["Onset"]["value"], "This morning")
+        self.assertEqual(by_label["Location"]["value"], "right side")
+        self.assertEqual(by_label["Severity"]["value"], "7/10")
+        self.assertEqual(by_label["Severity"]["question_id"], "abdominal_severity")
+        self.assertEqual(by_label["Character"]["value"], "Twisting/cramping sensation")
+        self.assertEqual(by_label["Current medicines"]["value"], "None reported")
+        self.assertEqual(by_label["Current medicines"]["status"], "denied")
+        self.assertEqual(by_label["Known allergies"]["value"], "Dust")
+        self.assertEqual(by_label["Nausea"]["status"], "reported")
+        self.assertEqual(by_label["Vomiting"]["status"], "denied")
+        self.assertEqual(by_label["Diarrhea"]["status"], "denied")
+        self.assertEqual(unknown["Constipation"]["status"], "unanswered")
+        self.assertEqual(unknown["Urinary symptoms"]["status"], "not_asked")
+        self.assertNotIn("Pain severity", unknown)
+        self.assertNotIn("Pain character", unknown)
+        self.assertIn("Nausea", facts["reportedSymptoms"])
+        self.assertIn("Vomiting", facts["deniedSymptoms"])
+        self.assertIn("Diarrhea", facts["deniedSymptoms"])
+        self.assertNotIn("Nausea", facts["deniedSymptoms"])
+
+        paired = {item["patient_answer"]: item for item in facts["questionAnswerHistory"]}
+        self.assertEqual(paired["About 7."]["question_id"], "abdominal_severity")
+        self.assertEqual(paired["About 7."]["source_question"], exchanges[2][1])
+        self.assertEqual(paired["About 7."]["evidence_reference"]["patient_message_id"], "patient-3")
+        summary = format_clinical_summary(facts)
+        self.assertIn("Severity: 7/10", summary)
+        self.assertIn("Twisting/cramping sensation", summary)
+        self.assertIn("Nausea", summary)
+        self.assertIn("Constipation: Asked, but not established", summary)
+        draft = build_draft_report(visit, messages)
+        self.assertIn('Patient: "About 7."', draft)
+        self.assertIn('source question: How severe is your abdominal pain', draft)
+        self.assertEqual(messages, original_messages)
+
+    def test_generic_medication_reference_does_not_invent_a_name(self):
+        answer = "Yes, I took a medicine for the pain."
+        message_id = "medication-answer"
+        question = QUESTION_BY_ID["common_medications"]
+        extracted = extract_fact(question, answer)
+        messages = [
+            {"id": "opening", "author": "Patient", "text": "I have stomach pain."},
+            {"id": "medication-question", "author": "CARETAI", "text": "Are you currently taking any medication?"},
+            {"id": message_id, "author": "Patient", "text": answer},
+        ]
+        visit = {
+            "mainConcern": "Abdominal pain",
+            "notMentioned": [{
+                "label": question["label"], "value": answer, "question_id": question["id"],
+                "status": extracted.response_status, "source_message_id": message_id,
+            }],
+        }
+
+        facts = extract_clinical_facts(visit, messages)
+        additional = {item["label"]: item for item in facts["additionalInformation"]}
+        unknown = {item["label"]: item for item in facts["unknownInformation"]}
+        self.assertEqual(extracted.response_status, "reported")
+        self.assertEqual(additional["Medication use"]["status"], "reported")
+        self.assertIn("name not established", additional["Medication use"]["value"].casefold())
+        self.assertNotIn("Medication name", additional)
+        self.assertEqual(unknown["Medication name"]["status"], "unknown")
+
+    def test_mixed_symptom_uncertainty_and_assessment_status_remain_distinct(self):
+        question_text = "Have you experienced headache, breathing difficulty, confusion, or neck stiffness?"
+        answer = "I have a headache, but I am not sure about the other symptoms."
+        question = QUESTION_BY_ID["abdominal_warning_signs"]
+        response = extract_fact(question, answer)
+        message_id = "uncertain-answer"
+        messages = [
+            {"id": "opening", "author": "Patient", "text": "I have stomach pain."},
+            {"id": "warning-question", "author": "CARETAI", "text": question_text},
+            {"id": message_id, "author": "Patient", "text": answer},
+        ]
+        visit = {
+            "mainConcern": "Abdominal pain",
+            "notMentioned": [{
+                "label": question["label"], "value": answer, "question_id": question["id"],
+                "status": response.response_status, "source_message_id": message_id,
+            }],
+        }
+
+        facts = extract_clinical_facts(visit, messages)
+        by_label = {item["label"]: item for item in facts["facts"]}
+        self.assertEqual(response.response_status, "uncertain")
+        self.assertEqual(by_label["Headache"]["status"], "reported")
+        for symptom in ("Breathing difficulty", "Confusion", "Neck stiffness"):
+            self.assertEqual(by_label[symptom]["status"], "uncertain")
+            self.assertIn(symptom, facts["uncertainSymptoms"])
+            self.assertNotIn(symptom, facts["deniedSymptoms"])
 
     def test_initial_complaint_aliases_extract_primary_concern(self):
         examples = (

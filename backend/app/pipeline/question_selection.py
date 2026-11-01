@@ -192,7 +192,7 @@ def adaptive_fallback_suggestion(
             }
     else:
         required_ids = set(completion_domain_ids(main_concern))
-        allow_alternative = len(state.unknown_domain_ids & required_ids) >= 3
+        allow_alternative = len((state.unknown_domain_ids | state.uncertain_domain_ids) & required_ids) >= 3
         eligible = [
             item for item in eligible
             if item["id"] in required_ids

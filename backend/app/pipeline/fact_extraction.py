@@ -12,8 +12,6 @@ UNKNOWN_ANSWERS = {
     "i do not know",
     "don't know",
     "do not know",
-    "not sure",
-    "unsure",
     "unknown",
     "not provided",
     "not reported",
@@ -21,7 +19,6 @@ UNKNOWN_ANSWERS = {
     "idk",
     "আমি জানি না",
     "জানি না",
-    "নিশ্চিত নই",
 }
 CORRECTION_CUE = re.compile(
     r"\b(actually|correction|i meant|what i meant|that was wrong|to correct myself)\b",
@@ -40,7 +37,7 @@ _PREFILLED_PATTERNS = {
     "allergies": re.compile(r"\bno\s+(?:known\s+)?allerg(?:y|ies)\b", re.IGNORECASE),
     "prior_episode": re.compile(r"\b(?:first\s+time\s+(?:this\s+)?(?:has\s+)?happened|never\s+had\s+(?:this|it)\s+before)\b", re.IGNORECASE),
 }
-UNCERTAIN_CONTEXT = re.compile(r"\b(?:maybe|possibly|not sure|might be|could be)\b", re.IGNORECASE)
+UNCERTAIN_CONTEXT = re.compile(r"\b(?:maybe|possibly|perhaps|not sure|unsure|uncertain|might be|could be|can't tell|cannot tell)\b", re.IGNORECASE)
 NOT_RELEVANT_ANSWER = re.compile(
     r"\b(?:not relevant|doesn't apply|does not apply|not applicable|not related|n/?a)\b",
     re.IGNORECASE,
@@ -53,7 +50,7 @@ DECLINED_ANSWER = re.compile(
 )
 EXPLICIT_DENIAL = re.compile(
     r"^\s*(?:no\b|none\b|neither\b|never\b|not any of (?:them|those|these|the above)\b|none of (?:them|those|these|the above)\b|not taking\b|"
-    r"i (?:have no|do not have|don't have|haven't had|have never had)|"
+    r"i (?:am not taking|['’]m not taking|do not take|don't take|take no|take nothing|have no|do not have|don't have|haven't had|have never had)|"
     r"there (?:is|are) no\b|no known\b)",
     re.IGNORECASE,
 )
@@ -75,11 +72,15 @@ class ExtractedFact:
 def is_unknown_answer(text: str) -> bool:
     normalized = " ".join(text.casefold().strip().split()).strip(" .,!?:;؟")
     return normalized in UNKNOWN_ANSWERS or bool(re.search(
-        r"\b(?:i'?m not sure|i am not sure|not sure|unsure|i don't know|i do not know|"
-        r"can't remember|cannot recall|no idea)\b|আমি জানি না|জানি না|নিশ্চিত নই",
+        r"\b(?:i don't know|i do not know|don't know|do not know|idk|"
+        r"can't remember|cannot recall|no idea)\b|আমি জানি না|জানি না",
         normalized,
         re.IGNORECASE,
     ))
+
+
+def is_uncertain_answer(text: str) -> bool:
+    return bool(UNCERTAIN_CONTEXT.search(text))
 
 
 def extract_reliable_prefilled_facts(text: str) -> dict[str, str]:
@@ -109,9 +110,9 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         "eye_laterality": r"\b(?:left|right|both|one)\s+eyes?\b|^\s*(?:left|right|both)\s*[.!]?\s*$",
         "eye_vision": r"\b(?:blurred|blurry|double|reduced|loss of) vision\b",
         "eye_injury": r"\b(?:injur(?:y|ed)|hit|chemical|contact lenses?|contacts?)\b",
-        "eye_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10)\b",
+        "eye_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10)\b|^\s*(?:(?:about|around|roughly|approximately|maybe|it is|it's)\s+)?(?:10|[0-9]|zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*(?:/|out of)\s*(?:10|ten))?[.!]?\s*$",
         "eye_appearance": r"\b(?:redness|red eye|swelling|discharge|watering|watery|itching|light sensitivity|sensitivity to light|gritty|foreign[- ]body)\b",
-        "eye_character": r"\b(?:aching|sharp|burning|gritty|scratchy|throbbing|pressure)\b",
+        "eye_character": r"\b(?:aching|sharp|burning|gritty|scratchy|throbbing|pressure|twist(?:ing)?|cramp(?:ing)?|stabbing|gripping|squeezing)\b",
         "eye_associated": r"\b(?:headache|nausea|vomit|fever|symptoms?)\b",
         "eye_previous": r"\b(?:before|previous|previously|never|first time|similar|again|no)\b",
         "fever_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
@@ -120,15 +121,15 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         "fever_neurologic_warning": r"\b(?:neck stiffness|stiff neck|confusion|drowsiness|breathing|shortness of breath|danger|warning signs?)\b",
         "headache_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|sudden|gradual|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
         "headache_location": r"\b(?:temples?|forehead|back of (?:my )?head|one side|both sides|behind (?:my )?eyes|left|right)\b",
-        "headache_character": r"\b(?:throbs?|throbbing|pressure|sharp|dull|ache|aching|pulsing|band-like)\b",
-        "headache_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10|intensity|severity)\b",
+        "headache_character": r"\b(?:throbs?|throbbing|pressure|sharp|dull|ache|aching|pulsing|band-like|twist(?:ing)?|cramp(?:ing)?|stabbing|burning|gripping|squeezing|gnawing)\b",
+        "headache_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10|intensity|severity)\b|^\s*(?:(?:about|around|roughly|approximately|maybe|it is|it's|the pain is)\s+)?(?:10|[0-9]|zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*(?:/|out of)\s*(?:10|ten))?[.!]?\s*$",
         "headache_impact": r"\b(?:sleep|work|school|study|daily activities|usual activities|function|activity)\b",
         "headache_associated": r"\b(?:nausea|vomit|light|sound|vision|sensitivity|sensitive|symptoms?)\b",
         "headache_warning_signs": r"\b(?:weakness|numbness|confusion|fainting|neck stiffness|stiff neck|sudden|unusually severe|warning signs?)\b",
         "abdominal_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
         "abdominal_location": r"\b(?:upper|lower|left|right|middle|center|centre|around (?:my )?(?:belly button|navel)|near (?:my )?(?:navel|belly button)|side)\b",
-        "abdominal_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10|intensity|severity|how bad)\b",
-        "abdominal_character": r"\b(?:sharp|dull|cramping|burning|aching|pressure|stabbing)\b",
+        "abdominal_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10|intensity|severity|how bad|hurts? a lot|quite painful|not too bad)\b|^\s*(?:(?:about|around|roughly|approximately|maybe|it is|it's|the pain is|pain is)\s+)?(?:10|[0-9]|zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*(?:/|out of)\s*(?:10|ten))?[.!]?\s*$",
+        "abdominal_character": r"\b(?:sharp|dull|cramp(?:ing)?|burning|aching|pressure|stabbing|twist(?:ing)?|turning|gripping|squeezing|gnawing|throbbing|pulsing|knot[- ]like)\b",
         "abdominal_pattern": r"\b(?:constant|intermittent|comes and goes|pattern)\b",
         "abdominal_duration": r"\b(?:episode|each time|lasts? (?:for )?\d+|\d+\s*(?:minutes?|hours?))\b",
         "abdominal_associated": r"\b(?:vomit|nausea|diarrh|constipat|bowel|stool|digestive|symptoms?)\b",
@@ -151,7 +152,7 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         "cough_previous": r"\b(?:before|previous|previously|never|first time|similar cough|again|no)\b",
         "chest_previous": r"\b(?:before|previous|previously|never|first time|similar discomfort|again|no)\b",
         "common_medical_history": r"\b(?:condition|history|hospital|surgery|operation|diagnos|health|no|none|asthma|diabetes|hypertension|cancer|heart|lung)\b",
-        "common_medications": r"\b(?:medicine|medication|drug|supplement|taking|took|taken|used|dose|tablet|pill|mg|ml|none|no|not taking|paracetamol|acetaminophen|ibuprofen)\b",
+        "common_medications": r"\b(?:medicine|medication|drug|supplement|taking|took|taken|used|dose|tablet|pill|mg|ml|none|nothing|no|not taking|paracetamol|acetaminophen|ibuprofen)\b",
         "common_allergies": r"\b(?:allerg|sensitivity|reaction|penicillin|latex|none|no known|no)\b",
     }
     pattern = patterns.get(question_id)

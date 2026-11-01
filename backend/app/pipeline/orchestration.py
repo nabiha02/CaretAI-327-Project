@@ -90,7 +90,7 @@ def _select_turn_question(
             }
         else:
             required_ids = set(completion_domain_ids(main_concern))
-            allow_alternative = len(state.unknown_domain_ids & required_ids) >= 3
+            allow_alternative = len((state.unknown_domain_ids | state.uncertain_domain_ids) & required_ids) >= 3
             eligible_by_id = {
                 question_id: item for question_id, item in eligible_by_id.items()
                 if question_id in required_ids

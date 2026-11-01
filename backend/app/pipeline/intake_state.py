@@ -90,9 +90,10 @@ class IntakeState:
             for item in details
         }
         unknown_values = {
-            "patient/caregiver said they do not know", "not sure", "unknown",
+            "patient/caregiver said they do not know", "unknown",
             "not reported", "not provided",
         }
+        uncertain_values = {"not sure", "unsure", "uncertain"}
         unknown_ids: set[str] = set()
         uncertain_ids: set[str] = set()
         declined_ids: set[str] = set()
@@ -105,9 +106,9 @@ class IntakeState:
             value = value_by_id.get(question_id, "")
             if not status and question:
                 value = label_values.get(question["label"], value)
-            if status == "unknown" or value in unknown_values:
+            if status == "unknown" or (not status and value in unknown_values):
                 unknown_ids.add(question_id)
-            elif status == "uncertain":
+            elif status == "uncertain" or (not status and value in uncertain_values):
                 uncertain_ids.add(question_id)
             elif status == "declined" or "prefer not" in value or "declined" in value:
                 declined_ids.add(question_id)
@@ -190,7 +191,9 @@ class IntakeState:
         for domain_id, status in statuses.items():
             if status == "covered":
                 detail_statuses[domain_id] = "denied" if domain_id in self.denied_domain_ids else "answered"
-            elif status in {"unknown", "uncertain"}:
+            elif status == "unknown":
+                detail_statuses[domain_id] = "unknown"
+            elif status == "uncertain":
                 detail_statuses[domain_id] = "uncertain"
             elif status == "declined":
                 detail_statuses[domain_id] = "patient_declined"
