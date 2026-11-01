@@ -1,0 +1,1052 @@
+"""Conservative, evidence-linked clinical fact extraction and concise summaries."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from app.pipeline.conversation_summary import NOT_REPORTED, extract_main_concern, has_substantive_concern
+from app.pipeline.fact_extraction import CORRECTION_CUE, DECLINED_ANSWER, is_unknown_answer
+from app.pipeline.safety_checks import assess_safety
+
+
+SYMPTOMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Fever", re.compile(r"\b(?:fever|high temperature)\b|জ্বর", re.I)),
+    ("Headache", re.compile(r"\b(?:headache|head\s+ache|migraine|head pain|(?:my\s+)?head (?:hurts?|is aching|has been aching))\b|মাথাব্যথা|মাথা ব্যথা", re.I)),
+    ("Abdominal pain", re.compile(r"\b(?:abdominal pain|abdominal discomfort|stomachache|stomach ache|stomach pain|belly pain|(?:my|the) stomach hurts?|(?:my|the) belly hurts?)\b|পেটে ব্যথা|পেট ব্যথা", re.I)),
+    ("Cough", re.compile(r"\bcough(?:ing)?\b|কাশি", re.I)),
+    ("Chest discomfort", re.compile(r"\b(?:chest pain|chest pressure|chest discomfort|chest tightness|(?:my|the) chest hurts?|pain in (?:my|the) chest)\b|বুকে ব্যথা|বুকে অস্বস্তি", re.I)),
+    ("Breathing difficulty", re.compile(r"\b(?:shortness of breath|difficulty breathing|trouble breathing|breathing difficulty|breathing problem|can't breathe|cannot breathe)\b|শ্বাসকষ্ট|শ্বাস নিতে কষ্ট", re.I)),
+    ("Nausea", re.compile(r"\b(?:nausea|nauseated|feel(?:ing)? sick)\b|বমি বমি ভাব", re.I)),
+    ("Vomiting", re.compile(r"\b(?:vomit(?:ing)?|throw(?:ing)? up)\b|বমি", re.I)),
+    ("Diarrhea", re.compile(r"\bdiarrh(?:ea|oea)\b|ডায়রিয়া|ডায়রিয়া", re.I)),
+    ("Chills", re.compile(r"\bchills?\b|কাঁপুনি", re.I)),
+    ("Neck stiffness", re.compile(r"\b(?:neck stiffness|stiff neck)\b|ঘাড় শক্ত", re.I)),
+    ("Light sensitivity", re.compile(r"\b(?:sensitivity to light|light sensitivity)\b|আলোতে অস্বস্তি", re.I)),
+    ("Confusion", re.compile(r"\bconfusion\b|বিভ্রান্তি", re.I)),
+    ("Unusual drowsiness", re.compile(r"\b(?:unusual drowsiness|very drowsy|hard to stay awake|difficulty staying awake)\b|অস্বাভাবিক ঘুমঘুম", re.I)),
+    ("Dizziness", re.compile(r"\b(?:dizz(?:y|iness)|lightheaded)\b|মাথা ঘোরা", re.I)),
+    ("Rash", re.compile(r"\brash\b|র‍্যাশ|ফুসকুড়ি|ফুসকুড়ি", re.I)),
+    ("Sore throat", re.compile(r"\bsore throat\b|গলা ব্যথা", re.I)),
+    ("Body aches", re.compile(r"\b(?:body aches?|muscle aches?|myalgia)\b", re.I)),
+    ("Sweating", re.compile(r"\b(?:sweating|night sweats?)\b", re.I)),
+    ("Wheezing", re.compile(r"\bwheez(?:e|ing)\b", re.I)),
+    ("Visual changes", re.compile(r"\b(?:blurred vision|blurry vision|vision changes?)\b", re.I)),
+    ("Weakness", re.compile(r"\b(?:weakness|weak|one-sided weakness)\b", re.I)),
+    ("Fatigue", re.compile(r"\b(?:fatigue|tiredness|tired|exhaustion|exhausted)\b", re.I)),
+    ("Fainting", re.compile(r"\b(?:faint(?:ed|ing)?|passed out|loss of consciousness)\b", re.I)),
+    ("Constipation", re.compile(r"\bconstipat(?:ed|ion)\b", re.I)),
+    ("Urinary symptoms", re.compile(r"\b(?:painful urination|pain when urinating|burning when urinating|urinary symptoms?)\b", re.I)),
+    ("Blood in stool", re.compile(r"\b(?:blood in (?:the )?stool|bloody stool|bloody bowel movement)\b", re.I)),
+    ("Blood in vomit", re.compile(r"\b(?:blood in (?:the )?vomit|vomiting blood)\b", re.I)),
+    ("Anxiety", re.compile(r"\b(?:anxiety|anxious|panic attack)\b", re.I)),
+    ("Depressed mood", re.compile(r"\b(?:depressed|depression|low mood)\b", re.I)),
+)
+
+_NEGATION = re.compile(
+    r"\b(?:no|not|never|without|den(?:y|ies|ied)|don't|do not|doesn't|does not|hasn't|has not|isn't|is not)"
+    r"(?:\s+(?:any|a|an|the|have|having|had|feel|feeling|experience|experiencing|currently|being|of|with|my|his|her|their)){0,5}\s*$",
+    re.I,
+)
+_UNCERTAIN = re.compile(r"\b(?:maybe|possibly|perhaps|might be|could be|not sure if|unsure whether)\b", re.I)
+_ONSET = re.compile(
+    r"\b(?:since\s+)?(yesterday|today|last\s+night|this\s+morning|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:hours?|days?|weeks?)\s+ago)\b|"
+    r"\bfor\s+(?:about\s+)?((?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a\s+few|several)\s+(?:hours?|days?|weeks?))\b|"
+    r"\b(?:started|began|beginning)\s+(?:about\s+)?(yesterday|today|last\s+night|this\s+morning|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:hours?|days?|weeks?)\s+ago)\b|"
+    r"\b(?:sudden(?:ly)?|gradual(?:ly)?)\s+(?:onset|start)?\b",
+    re.I,
+)
+_TEMPORAL_ONSET = re.compile(
+    r"\b(?:(?:since\s+)?(?:yesterday|today|last\s+night|this\s+morning|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:hours?|days?|weeks?)\s+ago)|"
+    r"for\s+(?:about\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a\s+few|several)\s+(?:hours?|days?|weeks?))\b",
+    re.I,
+)
+_TEMPERATURE = re.compile(
+    r"\b(?:temperature|temp)(?:\s+(?:was|is|of|reached|measured))?\s*(?:at\s*)?(\d{2,3}(?:\.\d+)?)\s*°?\s*(c|celsius|f|fahrenheit|degrees?)?\b|"
+    r"\b(\d{2,3}(?:\.\d+)?)\s*°?\s*(c|f)\b",
+    re.I,
+)
+_NOT_ASKED_DETAIL = {"not yet asked", "not yet assessed"}
+_UNKNOWN_DETAIL = {
+    "not provided yet", "not provided", "not reported", "not mentioned",
+    "unknown", "patient/caregiver said they do not know",
+}
+
+
+def _status(text: str, match: re.Match[str]) -> str:
+    clause_start = max((text.rfind(mark, 0, match.start()) for mark in ".!?;"), default=-1) + 1
+    prefix = text[max(clause_start, match.start() - 90):match.start()]
+    positive_pivot = re.search(r"\b(?:but|however|although|and\s+(?:i\s+)?(?:have|do|am)|also\s+(?:i\s+)?(?:have|do|am))\b", prefix, re.I)
+    if positive_pivot:
+        prefix = prefix[positive_pivot.end():]
+    compound_denial = re.search(
+        r"\b(?:no|not|never|without|den(?:y|ies|ied)|don't|do not|doesn't|does not|hasn't|has not|isn't|is not)\b"
+        r"[^.!?;]{0,80}(?:\b(?:and|or|nor)\b|,)\s*$",
+        prefix,
+        re.I,
+    )
+    if _NEGATION.search(prefix) or compound_denial:
+        return "denied"
+    if _UNCERTAIN.search(prefix):
+        return "uncertain"
+    return "reported"
+
+
+def _onset_value(text: str) -> str | None:
+    temporal = _TEMPORAL_ONSET.search(text)
+    if temporal:
+        value = temporal.group(0)
+    else:
+        match = _ONSET.search(text)
+        value = next((group for group in match.groups() if group), "") if match else ""
+        if not value and match:
+            value = match.group(0)
+    return value[:1].upper() + value[1:] if value else None
+
+
+def _category_for_label(label: str) -> str:
+    value = label.casefold()
+    if any(term in value for term in ("onset", "duration", "timeline", "course", "location", "character", "severity", "frequency", "pattern", "progression", "aggravat", "reliev", "impact", "temperature")):
+        return "history_of_present_illness"
+    if any(term in value for term in ("medical history", "health history", "medication", "medicine", "allerg")):
+        return "medical_background"
+    if any(term in value for term in ("previous episode", "similar episode", "prior episode")):
+        return "history_of_present_illness"
+    if any(term in value for term in ("symptom", "finding", "warning sign")):
+        return "clinical_findings"
+    return "additional_information"
+
+
+def _fact_domain(label: str, question_id: str | None = None) -> str:
+    key = f"{question_id or ''} {label}".casefold().replace("-", "_")
+    if any(term in key for term in ("previous", "prior_episode", "similar_episode")):
+        return "previous_episodes"
+    if "temperature unit" in key or "unit" in key and "temperature" in key:
+        return "temperature_unit"
+    if "temperature" in key or "fever_temperature" in key:
+        return "measured_temperature"
+    if "_treatment" in key:
+        return "medication_use"
+    if "allerg" in key:
+        return "known_allergies"
+    if "medical_history" in key or "health_history" in key or "medical history" in key or "health history" in key:
+        return "medical_history"
+    if "regular current medication" in key:
+        return "regular_current_medications"
+    if any(term in key for term in ("medication", "medicine", "drug")):
+        return "medication_use"
+    if any(term in key for term in ("associated symptom", "other symptom")):
+        return "associated_symptoms"
+    return re.sub(r"[^a-z0-9]+", "_", label.casefold()).strip("_") or "additional_information"
+
+
+def _clinical_fact(
+    label: str,
+    value: str,
+    status: str,
+    source_ids: list[str] | None = None,
+    *,
+    category: str | None = None,
+    corrected: bool = False,
+    domain: str | None = None,
+    question_id: str | None = None,
+) -> dict[str, Any]:
+    if corrected:
+        status = "corrected"
+    return {
+        "label": label,
+        "value": value,
+        "normalized_value": value,
+        "status": status,
+        "category": category or _category_for_label(label),
+        "domain": domain or _fact_domain(label, question_id),
+        "question_id": question_id,
+        "source_message_ids": list(source_ids or []),
+        "clarification_required": status in {"uncertain", "unknown", "declined", "unanswered", "not_asked"},
+        **({"corrected": True} if corrected else {}),
+    }
+
+
+def _hpi_facts(patient_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    patterns: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("Pattern", re.compile(r"\b(?:sudden(?:ly)?|gradual(?:ly)?|came on suddenly)\b", re.I)),
+        ("Location", re.compile(r"\b(?:(?:left|right|upper|lower|middle|central|both|one)\s+(?:side(?: of (?:my )?(?:head|stomach|abdomen|chest))?|quadrant|temple|temples|forehead|back of (?:the )?head|abdomen|stomach|belly)|(?:my )?temples|behind (?:my )?eyes|across (?:my )?forehead|top of (?:my )?head|back of (?:my )?head|(?:right|left) side|around (?:my )?(?:belly button|navel)|near (?:my )?(?:navel|belly button))\b", re.I)),
+        ("Character", re.compile(r"\b(?:throbbing|pulsing|sharp|dull|aching|pressure-like|pressure|burning|cramping)\b", re.I)),
+        ("Severity", re.compile(r"\b(?:mild(?:ly)?|moderate(?:ly)?|severe(?:ly)?|(?:\d{1,2})\s*(?:/|out of)\s*10|(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+out of ten)\b", re.I)),
+        ("Frequency", re.compile(r"\b(?:constant(?:ly)?|intermittent(?:ly)?|comes and goes|at night|in the morning|every\s+(?:\d+|one|two|few)\s+(?:hours?|days?)|once|twice|several times)\b", re.I)),
+        ("Progression", re.compile(r"\b(?:getting worse|worsening|worsened|getting better|improving|improved|stayed the same|unchanged)\b", re.I)),
+        ("Aggravating factors", re.compile(r"\b(?:worse|worsens|worsened)\s+(?:with|when|after|by)\s+[^.!?;,]{1,70}", re.I)),
+        ("Relieving factors", re.compile(r"\b(?:better|improves|improved|relieved)\s+(?:with|when|after|by)\s+[^.!?;,]{1,70}", re.I)),
+    )
+    results: dict[str, dict[str, Any]] = {}
+    for message in patient_messages:
+        text = message["text"]
+        message_id = message.get("id")
+        source_ids = [message_id] if isinstance(message_id, str) else []
+        onset = _onset_value(text)
+        if onset:
+            results["Onset"] = _clinical_fact("Onset", onset, "reported", source_ids, category="history_of_present_illness", corrected=bool(CORRECTION_CUE.search(text)))
+        for label, pattern in patterns:
+            match = pattern.search(text)
+            if not match:
+                continue
+            value = " ".join(match.group(0).split()).strip(" .,!?:;")
+            status = "uncertain" if _UNCERTAIN.search(text[:match.start()]) else "reported"
+            candidate = _clinical_fact(label, value[:90], status, source_ids, category="history_of_present_illness", corrected=bool(CORRECTION_CUE.search(text)))
+            if label not in results or candidate.get("corrected"):
+                results[label] = candidate
+    return list(results.values())
+
+
+def _temperature_value(text: str, *, temperature_context: bool = False) -> str | None:
+    match = _TEMPERATURE.search(text)
+    if match:
+        number = match.group(1) or match.group(3)
+        unit = (match.group(2) or match.group(4) or "").casefold()
+        if unit in {"c", "celsius"}:
+            return f"{number} °C"
+        if unit in {"f", "fahrenheit"}:
+            return f"{number} °F"
+        if unit in {"degree", "degrees"}:
+            return f"{number} degrees"
+        return f"{number} (unit not specified)" if temperature_context else number
+
+    degree_word = re.search(r"\b(\d{2,3}(?:\.\d+)?)\s*(?:°\s*)?(degrees?)\b", text, re.I)
+    if degree_word:
+        return f"{degree_word.group(1)} degrees"
+    if temperature_context:
+        number = re.search(r"\b(\d{2,3}(?:\.\d+)?)\b", text)
+        if number:
+            return f"{number.group(1)} (unit not specified)"
+    return None
+
+
+def _temperature_unit_is_explicit(text: str) -> bool:
+    return bool(re.search(r"(?:°\s*[CF]\b|\b(?:celsius|fahrenheit)\b|\bdegrees?\s*(?:C|F)\b)", text, re.I))
+
+
+def _compact_value(label: str, raw: str) -> str:
+    normalized = " ".join(raw.casefold().split()).strip(" .,!?:;؟")
+    if normalized in _NOT_ASKED_DETAIL:
+        return "Not yet assessed"
+    if normalized in _UNKNOWN_DETAIL or is_unknown_answer(raw):
+        return "Unknown"
+    if normalized == "reported in opening statement":
+        return "Reported in opening statement"
+    label_key = label.casefold()
+    if "onset" in label_key or "timeline" in label_key or "duration" in label_key:
+        return _onset_value(raw) or _normalize_answer(raw)
+    if "temperature" in label_key:
+        return _temperature_value(raw) or _normalize_answer(raw)
+    if "medication" in label_key or "medicine" in label_key:
+        if re.search(r"\b(?:no|none|not taking)\s+(?:current\s+)?(?:medications?|medicines?)\b", raw, re.I):
+            return "None reported"
+        value = re.sub(r"^(?:i am|i'm|we are|the patient is)?\s*(?:currently\s+)?(?:taking|takes|use|using)\s+", "", raw.strip(), flags=re.I)
+        return _normalize_answer(value)
+    if "allerg" in label_key:
+        if re.search(r"\bno\s+(?:known\s+)?allerg(?:y|ies)\b", raw, re.I):
+            return "None reported"
+        allergy = re.search(r"\b(?:allergic to|allergy to|allergic with)\s+([^.!?;]+)", raw, re.I)
+        if allergy:
+            return _normalize_answer(allergy.group(1))
+    if "location" in label_key:
+        words = re.findall(r"\b(?:upper|lower|left|right|middle)\b", raw, re.I)
+        if words:
+            return " ".join(dict.fromkeys(words)).title()
+    if re.search(r"\bno\s+(?:other|additional)\s+symptoms\b", raw, re.I):
+        return "None reported"
+    return _normalize_answer(raw)
+
+
+def _normalize_answer(raw: str) -> str:
+    value = " ".join(raw.split()).strip(" .,!?:;")
+    value = re.sub(r"^(?:i am|i'm|i have|i've got|i take|i'm taking|we are|the patient is|the patient has)\s+", "", value, flags=re.I)
+    value = re.sub(r"^(?:currently\s+)?(?:taking|takes|use|using)\s+", "", value, flags=re.I)
+    return value if len(value) <= 120 else value[:117].rstrip() + "…"
+
+
+def _infer_question_id(question: str, concern: str = "") -> str | None:
+    if not question:
+        return None
+    from app.pipeline.clinical_question_bank import matching_complaints
+
+    text = question.casefold()
+    complaints = matching_complaints(concern)
+    complaint = complaints[0] if complaints else "fever"
+    if re.search(r"temperature|thermometer|reading|unit", text):
+        return f"{complaint}_temperature" if complaint == "fever" else None
+    if re.search(r"allerg|sensitivity", text):
+        return "common_allergies"
+    if re.search(r"medicines?|medications?|drugs?|supplements?|dose", text):
+        return "common_medications" if not re.search(r"for (?:the )?(?:fever|pain|cough|headache)", text) else f"{complaint}_treatment"
+    if re.search(r"health condition|medical history|health history|hospital stay|operation", text):
+        return "common_medical_history"
+    if re.search(r"similar .*before|episode.*before|experienced .*before|first time", text):
+        return f"{complaint}_previous"
+    if re.search(r"stiff neck|confusion|stay(?:ing)? awake|warning sign|breathing problem", text):
+        return f"{complaint}_neurologic_warning" if complaint == "fever" else f"{complaint}_warning_signs"
+    if re.search(r"other symptoms|associated symptoms|symptoms.*along with", text):
+        return f"{complaint}_associated"
+    if re.search(r"when did|when .*begin|when .*start|onset", text):
+        return f"{complaint}_onset"
+    return None
+
+
+def _answer_contexts(messages: list[dict[str, Any]], visit: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Pair each unchanged patient answer with the immediately preceding assistant question."""
+    details_by_message: dict[str, dict[str, Any]] = {}
+    for item in visit.get("notMentioned") or []:
+        if isinstance(item, dict) and isinstance(item.get("source_message_id"), str):
+            details_by_message[item["source_message_id"]] = item
+
+    contexts: dict[str, dict[str, Any]] = {}
+    question_text = ""
+    question_message_id: str | None = None
+    concern = str(visit.get("mainConcern") or "")
+    for message in messages:
+        author = message.get("author")
+        text = message.get("text")
+        if not isinstance(text, str):
+            continue
+        if author == "CARETAI":
+            question_text = text
+            question_message_id = message.get("id") if isinstance(message.get("id"), str) else None
+            continue
+        if author not in {"Patient", "Caregiver"}:
+            continue
+        message_id = message.get("id") if isinstance(message.get("id"), str) else None
+        stored = details_by_message.get(message_id or "", {})
+        question_id = stored.get("question_id") or _infer_question_id(question_text, concern)
+        contexts[message_id or f"answer-{len(contexts)}"] = {
+            "patient_message_id": message_id,
+            "assistant_message_id": question_message_id,
+            "question_id": question_id if isinstance(question_id, str) else None,
+            "source_question": question_text or None,
+            "original_wording": text,
+        }
+    return contexts
+
+
+def _is_none_of_options(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:not any of (?:them|those|these|the above)|none of (?:them|those|these|the above)|"
+        r"not any of them|none of them)\b",
+        text,
+        re.I,
+    ))
+
+
+def _question_options(question: str) -> list[str]:
+    labels = [label for label, pattern in SYMPTOMS if pattern.search(question)]
+    if re.search(r"difficulty staying awake|hard to stay awake", question, re.I):
+        labels.append("Unusual drowsiness")
+    if re.search(r"breathing problem", question, re.I):
+        labels.append("Breathing difficulty")
+    return list(dict.fromkeys(labels))
+
+
+def _parse_reported_medication(text: str) -> tuple[str | None, str | None, bool] | None:
+    action = re.search(
+        r"\b(?:took|have taken|has taken|used|have used|am taking|are taking|take|taking)\s+(?:(?:a|an|some|the)\s+)?",
+        text,
+        re.I,
+    )
+    if not action:
+        return None
+    amount_match = re.search(
+        r"\b(\d+(?:\.\d+)?)\s*(ml|milliliters?|mg|g|mcg|micrograms?|tablets?|pills?|capsules?)\b",
+        text,
+        re.I,
+    )
+    amount = None
+    if amount_match:
+        unit = amount_match.group(2).casefold()
+        unit = {"milliliter": "ml", "milliliters": "ml", "millilitre": "ml", "millilitres": "ml"}.get(unit, unit)
+        amount = f"{amount_match.group(1)} {unit}"
+    tail = text[action.end():]
+    name_match = re.match(
+        r"([A-Za-z][\w'’/-]*(?:\s+[A-Za-z][\w'’/-]*){0,3}?)(?=\s+\d|\s*(?:[,;.!?]|$)|\s+\b(?:for|because|at|on|this|today|yesterday|tonight|to)\b)",
+        tail,
+        re.I,
+    )
+    name = " ".join(name_match.group(1).split()).title() if name_match else None
+    explicit_time = bool(re.search(r"\b(?:at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|today|yesterday|this morning|tonight)\b", text, re.I))
+    return name, amount, explicit_time
+
+
+def _parse_allergen(text: str) -> str | None:
+    match = re.search(r"\ballergic\s+(?:to|with)\s+([^,.;!?]+)", text, re.I)
+    if not match:
+        match = re.search(r"\b(?:have|has|got)\s+(?:a|an)?\s*([^,.;!?]+?)\s+allerg(?:y|ies)\b", text, re.I)
+    if not match:
+        match = re.search(r"\b((?:[A-Za-z][\w'/-]*\s+){0,2}[A-Za-z][\w'/-]*)\s+allerg(?:y|ies)\b", text, re.I)
+        if match and re.search(r"\b(?:provide|information|details|history|prefer|rather|answer|share|report)\b", match.group(1), re.I):
+            match = None
+    if not match:
+        return None
+    value = re.sub(r"^(?:well\s*,?\s*)?(?:i|we|they|patient)\s+(?:just\s+)?(?:have|has|got|am|are)\s+(?:a|an)?\s*", "", match.group(1), flags=re.I)
+    value = re.sub(r"^(?:a|an|the)\s+", "", value.strip(), flags=re.I)
+    return value[:1].upper() + value[1:] if value else None
+
+
+def _paired_question_answer_history(
+    messages: list[dict[str, Any]],
+    contexts: dict[str, dict[str, Any]],
+    facts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    by_source: dict[str, list[dict[str, Any]]] = {}
+    for fact in facts:
+        for source_id in fact.get("source_message_ids", []):
+            by_source.setdefault(source_id, []).append({
+                "label": fact.get("label"),
+                "value": fact.get("value"),
+                "status": fact.get("status"),
+                "domain": fact.get("domain"),
+            })
+    rows = []
+    for message in messages:
+        if message.get("author") not in {"Patient", "Caregiver"} or not isinstance(message.get("text"), str):
+            continue
+        message_id = message.get("id") if isinstance(message.get("id"), str) else None
+        context = contexts.get(message_id or "", {})
+        question_id = context.get("question_id")
+        rows.append({
+            "question_id": question_id,
+            "source_question": context.get("source_question"),
+            "patient_answer": message["text"],
+            "clinical_domain": _fact_domain(str(question_id or "conversation_detail"), question_id),
+            "extracted_facts": by_source.get(message_id or "", []),
+            "evidence_reference": {
+                "patient_message_id": message_id,
+                "assistant_message_id": context.get("assistant_message_id"),
+            },
+        })
+    return rows
+
+
+def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return concise fact groups with source IDs; never discard transcript evidence."""
+    patient_messages = [
+        message for message in messages
+        if message.get("author") in {"Patient", "Caregiver"} and isinstance(message.get("text"), str)
+    ]
+    answer_contexts = _answer_contexts(messages, visit)
+    symptom_facts: dict[str, dict[str, Any]] = {}
+    for message in patient_messages:
+        text = message["text"]
+        for label, pattern in SYMPTOMS:
+            match = pattern.search(text)
+            if not match:
+                continue
+            status = _status(text, match)
+            message_id = message.get("id")
+            sources = list(symptom_facts.get(label, {}).get("source_message_ids", []))
+            if isinstance(message_id, str) and message_id not in sources:
+                sources.append(message_id)
+            current = symptom_facts.get(label)
+            corrected = bool(CORRECTION_CUE.search(text))
+            if current is None or corrected:
+                value = "Denied" if status == "denied" else "Uncertain" if status == "uncertain" else label
+                symptom_facts[label] = _clinical_fact(
+                    label, value, status, sources, category="clinical_findings", corrected=corrected
+                )
+            elif current["status"] == status:
+                current["source_message_ids"] = sources
+            else:
+                symptom_facts[label] = _clinical_fact(
+                    label, "Conflicting reports", "uncertain", sources, category="clinical_findings"
+                )
+
+        if re.search(r"\bno\s+(?:other|additional)\s+symptoms\b|\bwithout\s+(?:any\s+)?other\s+symptoms\b", text, re.I):
+            message_id = message.get("id")
+            previous = symptom_facts.get("Other associated symptoms", {})
+            sources = list(previous.get("source_message_ids", []))
+            if isinstance(message_id, str) and message_id not in sources:
+                sources.append(message_id)
+            symptom_facts["Other associated symptoms"] = _clinical_fact(
+                "Other associated symptoms", "Denied", "denied", sources, category="clinical_findings"
+            )
+
+    # Use the initial patient statement as the source of truth for Main Concern.
+    first_text = next(
+        (message["text"] for message in patient_messages if has_substantive_concern(message["text"])),
+        str(visit.get("mainConcern") or ""),
+    )
+    corrections = (visit.get("review") or {}).get("patientCorrections") or {}
+    corrected_concern = next(
+        (value for label, value in corrections.items()
+         if label.casefold() in {"main concern", "concern", "chief complaint", "chief concern"}
+         and isinstance(value, str) and value.strip()),
+        None,
+    )
+    source_concern = corrected_concern if isinstance(corrected_concern, str) else first_text
+    chief_concern = extract_main_concern(source_concern)
+    if chief_concern == NOT_REPORTED:
+        chief_concern = extract_main_concern(str(visit.get("mainConcern") or ""))
+    if chief_concern == NOT_REPORTED:
+        chief_concern = NOT_REPORTED
+    chief_changed = isinstance(corrected_concern, str) and bool(corrected_concern.strip()) and corrected_concern.strip().casefold() != chief_concern.casefold()
+    first_id = next((message.get("id") for message in patient_messages if message.get("text") == first_text and isinstance(message.get("id"), str)), None)
+    chief_fact = _clinical_fact(
+        "Main Concern", chief_concern, "reported", [first_id] if first_id else [],
+        category="chief_complaint", corrected=chief_changed,
+    )
+
+    additional: dict[str, dict[str, Any]] = {}
+    unknown: dict[str, dict[str, Any]] = {}
+    for item in visit.get("notMentioned") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("label"), str):
+            continue
+        label = item["label"].strip()
+        raw = str(item.get("value", "Not yet assessed"))
+        normalized = " ".join(raw.casefold().split()).strip(" .,!?:;؟")
+        source_ids = [
+            message.get("id") for message in patient_messages
+            if isinstance(message.get("id"), str) and message.get("text") == raw
+        ]
+        stored_source_id = item.get("source_message_id")
+        if isinstance(stored_source_id, str) and stored_source_id not in source_ids:
+            source_ids.append(stored_source_id)
+        response_status = str(item.get("status", "")).casefold()
+        question_id = item.get("question_id") if isinstance(item.get("question_id"), str) else None
+        if response_status == "declined":
+            unknown[label] = _clinical_fact(label, "Patient declined to answer", "declined", source_ids, question_id=question_id)
+            continue
+        if response_status == "unanswered":
+            unknown[label] = _clinical_fact(label, "Asked, but no relevant answer recorded", "unanswered", source_ids, question_id=question_id)
+            continue
+        if response_status == "not_asked" or normalized in _NOT_ASKED_DETAIL:
+            unknown[label] = _clinical_fact(label, "Not yet assessed", "not_asked", source_ids, question_id=question_id)
+            continue
+        if response_status == "unknown" or normalized in _UNKNOWN_DETAIL or is_unknown_answer(raw):
+            unknown[label] = _clinical_fact(label, "Patient does not know", "unknown", source_ids, question_id=question_id)
+            continue
+        if normalized == "reported in opening statement":
+            continue
+        if "associated symptom" in label.casefold() or "other symptom" in label.casefold():
+            continue
+        if _category_for_label(label) == "additional_information" and any(
+            pattern.search(raw) for _, pattern in SYMPTOMS
+        ):
+            continue
+        compact = _compact_value(label, raw)
+        additional[label] = _clinical_fact(
+            label,
+            compact,
+            response_status if response_status in {"reported", "denied"} else (
+                "uncertain" if _UNCERTAIN.search(raw) else "reported"
+            ),
+            source_ids,
+            question_id=question_id,
+        )
+
+    # Evidence can fill placeholders; each answer is interpreted with its paired prompt.
+    for message in patient_messages:
+        raw = message["text"]
+        message_id = message.get("id") if isinstance(message.get("id"), str) else None
+        message_ids = [message_id] if message_id else []
+        context = answer_contexts.get(message_id or "", {})
+        question_id = context.get("question_id")
+        source_question = str(context.get("source_question") or "")
+        question_key = str(question_id or "").casefold()
+        onset = _onset_value(raw)
+        if onset:
+            for label in list(unknown):
+                if any(term in label.casefold() for term in ("onset", "timeline", "duration", "course")):
+                    unknown.pop(label, None)
+            if CORRECTION_CUE.search(raw):
+                for label in list(additional):
+                    if any(term in label.casefold() for term in ("onset", "timeline", "duration", "course")):
+                        additional.pop(label, None)
+                additional["Timeline"] = _clinical_fact("Timeline", onset, "reported", message_ids, corrected=True, question_id=question_id)
+            elif not any(any(term in label.casefold() for term in ("onset", "timeline", "duration", "course")) for label in additional):
+                additional["Onset"] = _clinical_fact("Onset", onset, "reported", message_ids, question_id=question_id)
+
+        temperature_context = (
+            question_key == "fever_temperature"
+            or bool(re.search(r"temperature|thermometer|unit|reading", source_question, re.I))
+        )
+        temperature = _temperature_value(raw, temperature_context=temperature_context)
+        if temperature:
+            for label in list(unknown):
+                if "temperature" in label.casefold() or _fact_domain(label) == "measured_temperature":
+                    unknown.pop(label, None)
+            for label in list(additional):
+                if "temperature" in label.casefold():
+                    additional.pop(label, None)
+            additional["Measured temperature"] = _clinical_fact(
+                "Measured temperature", temperature, "reported", message_ids,
+                category="history_of_present_illness", domain="measured_temperature", question_id=question_id,
+                corrected=bool(CORRECTION_CUE.search(raw)),
+            )
+            if not _temperature_unit_is_explicit(raw):
+                unknown["Temperature unit"] = _clinical_fact(
+                    "Temperature unit", "Not explicitly specified; confirm if clinically relevant", "unknown",
+                    message_ids, category="history_of_present_illness", domain="temperature_unit", question_id=question_id,
+                )
+            if temperature_context and not re.search(r"\b(?:mild|moderate|severe|severity|felt|feels)\b", raw, re.I):
+                unknown["Subjective fever severity"] = _clinical_fact(
+                    "Subjective fever severity", "Not yet assessed", "not_asked", [],
+                    category="history_of_present_illness", domain="fever_severity", question_id=question_id,
+                )
+
+        medication_context = (
+            question_key == "common_medications"
+            or question_key.endswith("_treatment")
+            or bool(re.search(r"\b(?:medicines?|medications?|drugs?|supplements?|dose|taking anything|taken anything|used anything)\b", source_question, re.I))
+            or bool(re.search(r"\b(?:medicine|medication|drug|dose|tablet|pill|capsule|syrup|\d+(?:\.\d+)?\s*(?:mg|ml|mcg))\b", raw, re.I))
+        )
+        medication = _parse_reported_medication(raw) if medication_context else None
+        if medication:
+            medication_name, medication_amount, administration_time_reported = medication
+            if medication_name or medication_amount:
+                for label in list(unknown):
+                    if _fact_domain(label) == "medication_use" or "medication" in label.casefold() or "medicine" in label.casefold():
+                        unknown.pop(label, None)
+                use_label = (
+                    "Recent medication use for current complaint"
+                    if question_key.endswith("_treatment") or re.search(r"for (?:the )?(?:fever|this problem|this complaint)", source_question, re.I)
+                    else "Medication use"
+                )
+                details = [medication_name] if medication_name else ["Medication name not established"]
+                if medication_amount:
+                    details.append(f"reported amount {medication_amount}")
+                additional[use_label] = _clinical_fact(
+                    use_label, "; ".join(details), "reported", message_ids,
+                    category="medical_background", domain="medication_use", question_id=question_id,
+                )
+                if medication_name:
+                    additional["Medication name"] = _clinical_fact(
+                        "Medication name", medication_name, "reported", message_ids,
+                        category="medical_background", domain="medication_name", question_id=question_id,
+                    )
+                if medication_amount:
+                    additional["Reported medication amount"] = _clinical_fact(
+                        "Reported medication amount", medication_amount, "reported", message_ids,
+                        category="medical_background", domain="medication_amount", question_id=question_id,
+                    )
+                else:
+                    unknown["Reported medication amount"] = _clinical_fact(
+                        "Reported medication amount", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_amount", question_id=question_id,
+                    )
+                if not medication_name:
+                    unknown["Medication name"] = _clinical_fact(
+                        "Medication name", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_name", question_id=question_id,
+                    )
+                regular_statement = bool(re.search(r"\b(?:regularly|every day|daily|current regular|regular medication)\b", raw, re.I))
+                if not regular_statement:
+                    unknown["Regular current medications"] = _clinical_fact(
+                        "Regular current medications", "Not established separately from recent use", "unknown", message_ids,
+                        category="medical_background", domain="regular_current_medications", question_id=question_id,
+                    )
+                if not re.search(r"\b\d+(?:\.\d+)?\s*(?:mg\s*/\s*\d+(?:\.\d+)?\s*ml|%|mcg/ml)\b", raw, re.I):
+                    unknown["Medication strength/concentration"] = _clinical_fact(
+                        "Medication strength/concentration", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_strength", question_id=question_id,
+                    )
+                if not re.search(r"\b(?:tablet|pill|capsule|syrup|suspension|liquid|drops?)\b", raw, re.I):
+                    unknown["Medication formulation"] = _clinical_fact(
+                        "Medication formulation", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_formulation", question_id=question_id,
+                    )
+                if not re.search(r"\b(?:once|twice|daily|every\s+\d+|\d+\s+times?)\b", raw, re.I):
+                    unknown["Medication frequency"] = _clinical_fact(
+                        "Medication frequency", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_frequency", question_id=question_id,
+                    )
+                if not administration_time_reported:
+                    unknown["Medication administration time"] = _clinical_fact(
+                        "Medication administration time", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_time", question_id=question_id,
+                    )
+                if not re.search(r"\b(?:helped|worked|made a difference|no difference|didn't help|did not help|no relief)\b", raw, re.I):
+                    unknown["Medication response"] = _clinical_fact(
+                        "Medication response", "Not established", "unknown", message_ids,
+                        category="medical_background", domain="medication_response", question_id=question_id,
+                    )
+
+        allergen = _parse_allergen(raw)
+        if allergen:
+            for label in list(unknown):
+                if _fact_domain(label) == "known_allergies" or "allerg" in label.casefold():
+                    unknown.pop(label, None)
+            additional["Known allergies"] = _clinical_fact(
+                "Known allergies", allergen, "reported", message_ids,
+                category="medical_background", domain="known_allergies", question_id=question_id,
+            )
+            additional["Known allergies"]["confirmation"] = "Patient-reported"
+            if not re.search(r"\b(?:causes?|caused|reaction|reacts?|swelling|hives|rash|sneezing|anaphylaxis|itch(?:ing)?)\b", raw, re.I):
+                unknown["Allergy reaction"] = _clinical_fact(
+                    "Allergy reaction", "Not established", "unknown", message_ids,
+                    category="medical_background", domain="allergy_reaction", question_id=question_id,
+                )
+            if not re.search(r"\b(?:mild|moderate|severe|severity|anaphylaxis)\b", raw, re.I):
+                unknown["Allergy severity"] = _clinical_fact(
+                    "Allergy severity", "Not established", "unknown", message_ids,
+                    category="medical_background", domain="allergy_severity", question_id=question_id,
+                )
+        elif re.search(r"\bno\s+(?:known\s+)?allerg(?:y|ies)\b", raw, re.I):
+            for label in list(unknown):
+                if "allerg" in label.casefold():
+                    unknown.pop(label, None)
+            additional["Known allergies"] = _clinical_fact(
+                "Known allergies", "No known allergies reported", "denied", message_ids,
+                category="medical_background", domain="known_allergies", question_id=question_id,
+            )
+
+        if question_key == "common_medical_history" or re.search(r"\b(?:usually|generally)\s+(?:a\s+)?healthy\b|\bno known (?:medical )?conditions?\b", raw, re.I):
+            if is_unknown_answer(raw):
+                unknown["Relevant medical history"] = _clinical_fact(
+                    "Relevant medical history", "Patient does not know", "unknown", message_ids,
+                    category="medical_background", domain="medical_history", question_id=question_id,
+                )
+                additional.pop("Relevant medical history", None)
+            elif DECLINED_ANSWER.search(raw):
+                unknown["Relevant medical history"] = _clinical_fact(
+                    "Relevant medical history", "Patient declined to answer", "declined", message_ids,
+                    category="medical_background", domain="medical_history", question_id=question_id,
+                )
+                additional.pop("Relevant medical history", None)
+            else:
+                for label in list(unknown):
+                    if _fact_domain(label) == "medical_history" or "medical history" in label.casefold() or "health history" in label.casefold():
+                        unknown.pop(label, None)
+                if re.search(r"\b(?:healthy|no known|no relevant|no ongoing|none|no conditions?|no medical history)\b", raw, re.I):
+                    history_value = "No known medical conditions reported"
+                else:
+                    history_value = _normalize_answer(raw)
+                additional["Relevant medical history"] = _clinical_fact(
+                    "Relevant medical history", history_value, "reported", message_ids,
+                    category="medical_background", domain="medical_history", question_id=question_id,
+                )
+
+        first_occurrence = bool(re.search(r"\b(?:first time|first occurrence|never had (?:this|it|a similar) before|not happened before)\b", raw, re.I))
+        previous_question = question_key.endswith("_previous") or "similar episode" in source_question.casefold()
+        if first_occurrence or previous_question and re.search(r"\b(?:no|none|not any|never)\b", raw, re.I):
+            for label in list(unknown):
+                if _fact_domain(label) == "previous_episodes":
+                    unknown.pop(label, None)
+            additional["Previous episodes"] = _clinical_fact(
+                "Previous episodes", "No previous similar episodes reported", "reported", message_ids,
+                category="history_of_present_illness", domain="previous_episodes", question_id=question_id,
+            )
+        elif previous_question and re.search(r"\b(?:yes|before|previously|similar episode)\b", raw, re.I):
+            for label in list(unknown):
+                if _fact_domain(label) == "previous_episodes":
+                    unknown.pop(label, None)
+            additional["Previous episodes"] = _clinical_fact(
+                "Previous episodes", _normalize_answer(raw), "reported", message_ids,
+                category="history_of_present_illness", domain="previous_episodes", question_id=question_id,
+            )
+
+        if _is_none_of_options(raw):
+            options = [
+                item for item in _question_options(source_question)
+                if item.casefold() != chief_concern.casefold()
+            ]
+            if options:
+                for symptom in options:
+                    symptom_facts[symptom] = _clinical_fact(
+                        symptom, "Denied", "denied", message_ids,
+                        category="clinical_findings", domain=f"symptom_{symptom.casefold().replace(' ', '_')}", question_id=question_id,
+                    )
+                if question_key.endswith(("_associated", "_warning_signs", "_neurologic_warning")):
+                    for label in list(additional):
+                        if additional[label].get("question_id") == question_id:
+                            additional.pop(label, None)
+                    for label in list(unknown):
+                        if (
+                            label in options
+                            or label.casefold() in source_question.casefold()
+                            or label.casefold() in {"associated symptoms", "warning signs"}
+                            or unknown[label].get("question_id") == question_id
+                        ):
+                            unknown.pop(label, None)
+            elif source_question and re.search(r"symptom", source_question, re.I):
+                additional["Other associated symptoms"] = _clinical_fact(
+                    "Other associated symptoms", "No additional associated symptoms reported", "denied", message_ids,
+                    category="clinical_findings", domain="associated_symptoms", question_id=question_id,
+                )
+            else:
+                unknown["Response scope"] = _clinical_fact(
+                    "Response scope", "Meaning is unclear without identifiable options", "uncertain", message_ids,
+                    category="clinical_findings", domain="ambiguous_response_scope", question_id=question_id,
+                )
+
+    for hpi_fact in _hpi_facts(patient_messages):
+        additional[hpi_fact["label"]] = hpi_fact
+        match_terms = {
+            "onset": ("onset", "timeline", "duration", "course"),
+            "pattern": ("pattern", "frequency"),
+            "location": ("location",),
+            "character": ("character",),
+            "severity": ("severity", "impact"),
+            "progression": ("progression", "course"),
+            "aggravating factors": ("aggravat", "trigger"),
+            "relieving factors": ("reliev",),
+        }.get(hpi_fact["label"].casefold(), ())
+        for existing_label in list(additional):
+            if any(term in existing_label.casefold() for term in match_terms):
+                additional.pop(existing_label, None)
+        additional[hpi_fact["label"]] = hpi_fact
+        for missing_label in list(unknown):
+            if any(term in missing_label.casefold() for term in match_terms):
+                unknown.pop(missing_label, None)
+
+    # Prefer canonical labels when legacy question aliases represent one clinical domain.
+    canonical_domain_labels = {
+        "medical_history": "Relevant medical history",
+        "previous_episodes": "Previous episodes",
+        "known_allergies": "Known allergies",
+    }
+    for domain, canonical_label in canonical_domain_labels.items():
+        if canonical_label in additional:
+            for label in list(additional):
+                if label != canonical_label and additional[label].get("domain") == domain:
+                    additional.pop(label, None)
+
+    # A reported fact and an alias placeholder for the same clinical domain cannot coexist.
+    established_domains = {
+        item.get("domain")
+        for item in [*symptom_facts.values(), *additional.values()]
+        if item.get("status") in {"reported", "denied", "corrected"}
+    }
+    for missing_label in list(unknown):
+        if unknown[missing_label].get("domain") in established_domains:
+            unknown.pop(missing_label, None)
+
+    # A directly reported symptom must not also appear as an unknown domain.
+    known_symptoms = {name.casefold() for name in symptom_facts}
+    for missing_label in list(unknown):
+        normalized_label = missing_label.casefold()
+        if any(name in normalized_label for name in known_symptoms if name != chief_concern.casefold()):
+            unknown.pop(missing_label, None)
+        elif any(term in normalized_label for term in ("associated symptom", "other symptom")) and any(
+            name != chief_concern.casefold() for name in known_symptoms
+        ):
+            unknown.pop(missing_label, None)
+        elif any(term in normalized_label for term in ("warning sign", "neurologic")) and any(
+            term in known_symptoms for term in ("neck stiffness", "visual changes", "weakness", "confusion", "fainting")
+        ):
+            unknown.pop(missing_label, None)
+
+    for label, correction_value in corrections.items():
+        if not isinstance(correction_value, str) or not correction_value.strip():
+            continue
+        lower = label.casefold()
+        if lower in {"reported symptoms", "symptoms"}:
+            if correction_value.strip().casefold() in {"no specific symptom extracted", "not reported", "not provided", "not yet assessed"}:
+                continue
+            chosen = [name for name, pattern in SYMPTOMS if pattern.search(correction_value)]
+            existing = {name for name, item in symptom_facts.items() if item["status"] in {"reported", "corrected"}}
+            if set(chosen) != existing:
+                for name in list(symptom_facts):
+                    if symptom_facts[name]["status"] in {"reported", "corrected"} and name not in chosen:
+                        symptom_facts.pop(name)
+                for name in chosen:
+                    symptom_facts[name] = _clinical_fact(name, name, "corrected", [], category="clinical_findings", corrected=True)
+            continue
+        if lower in {"denied symptoms", "symptoms denied"}:
+            if correction_value.strip().casefold() in {"no explicit symptom denials recorded", "not reported", "not provided", "not yet assessed"}:
+                continue
+            chosen = [name for name, pattern in SYMPTOMS if pattern.search(correction_value)]
+            existing = {name for name, item in symptom_facts.items() if item["status"] == "denied"}
+            if set(chosen) != existing:
+                for name in chosen:
+                    symptom_facts[name] = _clinical_fact(name, "Denied", "corrected", [], category="clinical_findings", corrected=True)
+            continue
+        target = "Timeline" if "timeline" in lower or "onset" in lower or "duration" in lower else label
+        if "concern" in lower or "chief complaint" in lower or "chief concern" in lower:
+            continue
+        if target == "Timeline":
+            temporal_terms = ("onset", "timeline", "duration", "course")
+            for missing_label in list(unknown):
+                if any(term in missing_label.casefold() for term in temporal_terms):
+                    unknown.pop(missing_label, None)
+            for existing_label in list(additional):
+                if any(term in existing_label.casefold() for term in temporal_terms):
+                    additional.pop(existing_label, None)
+        if "additional information" in lower and correction_value.strip().casefold() in {"no additional details extracted", "not reported", "not provided"}:
+            continue
+        if "other unknown" in lower and correction_value.strip().casefold() in {"no other missing information listed", "no additional unknown fields recorded"}:
+            continue
+        if correction_value.strip().casefold() in {item.get("value", "").strip().casefold() for item in additional.values()}:
+            continue
+        existing_fact = next(
+            (item for item in [*additional.values(), *unknown.values()] if item["label"].casefold() == target.casefold()),
+            None,
+        )
+        category = existing_fact.get("category") if existing_fact else _category_for_label(target)
+        if correction_value.strip().casefold() in {"not yet asked", "not yet assessed"}:
+            unknown[target] = _clinical_fact(target, "Not yet assessed", "not_asked", [], category=category)
+            additional.pop(target, None)
+        elif is_unknown_answer(correction_value) or correction_value.strip().casefold() == "not yet established":
+            unknown[target] = _clinical_fact(target, "Patient does not know", "unknown", [], category=category)
+            additional.pop(target, None)
+        else:
+            unknown.pop(target, None)
+            additional[target] = _clinical_fact(target, _compact_value(target, correction_value), "corrected", [], category=category, corrected=True)
+
+    reported_symptoms = [item["label"] for item in symptom_facts.values() if item["status"] in {"reported", "corrected"}]
+    denied_symptoms = [item["label"] for item in symptom_facts.values() if item["status"] == "denied"]
+    uncertain_symptoms = [item["label"] for item in symptom_facts.values() if item["status"] == "uncertain"]
+
+    # Unknown is a first-class status, not a negative finding.
+    missing_items = [dict(item) for item in unknown.values()]
+    safety = []
+    safety_assessments = []
+    for message in patient_messages:
+        assessment = assess_safety(message["text"], visit.get("language", "English"))
+        if assessment.urgent and assessment.matched_sign and assessment.matched_sign not in safety:
+            safety.append(assessment.matched_sign)
+        if assessment.classification:
+            source_id = message.get("id")
+            safety_assessments.append({
+                "status": assessment.classification,
+                "matched_sign": assessment.matched_sign,
+                "urgent": assessment.urgent,
+                "source_message_ids": [source_id] if isinstance(source_id, str) else [],
+            })
+
+    fact_records = [chief_fact, *symptom_facts.values(), *additional.values(), *missing_items]
+    for fact in fact_records:
+        source_ids = fact.get("source_message_ids", [])
+        evidence = [answer_contexts[source_id] for source_id in source_ids if source_id in answer_contexts]
+        if evidence:
+            fact["original_wording"] = evidence[0]["original_wording"]
+            fact["source_question"] = evidence[0]["source_question"]
+            fact["question_id"] = fact.get("question_id") or evidence[0]["question_id"]
+            fact["evidence_reference"] = {
+                "patient_message_id": evidence[0]["patient_message_id"],
+                "assistant_message_id": evidence[0]["assistant_message_id"],
+            }
+            fact["evidence_references"] = [
+                {
+                    "patient_message_id": item["patient_message_id"],
+                    "assistant_message_id": item["assistant_message_id"],
+                }
+                for item in evidence
+            ]
+    question_answer_history = _paired_question_answer_history(messages, answer_contexts, fact_records)
+
+    return {
+        "chiefConcern": chief_concern,
+        "reportedSymptoms": reported_symptoms,
+        "deniedSymptoms": denied_symptoms,
+        "uncertainSymptoms": uncertain_symptoms,
+        "additionalInformation": list(additional.values()),
+        "unknownInformation": missing_items,
+        "potentialSafetyConcerns": safety,
+        "safetyAssessments": safety_assessments,
+        "questionAnswerHistory": question_answer_history,
+        "facts": fact_records,
+    }
+
+
+def format_clinical_summary(facts: dict[str, Any]) -> str:
+    """Render all clinical-summary sections without conflating missing and uncertain data."""
+    additional = [item for item in facts.get("additionalInformation", []) if isinstance(item, dict)]
+    complaint = facts.get("chiefConcern") or NOT_REPORTED
+    reported = list(dict.fromkeys(facts.get("reportedSymptoms", [])))
+    denied = list(dict.fromkeys(facts.get("deniedSymptoms", [])))
+    uncertain = list(dict.fromkeys(facts.get("uncertainSymptoms", [])))
+    unknown = [item for item in facts.get("unknownInformation", []) if isinstance(item, dict)]
+    safety = list(dict.fromkeys(facts.get("potentialSafetyConcerns", [])))
+
+    def matching(*terms: str) -> list[str]:
+        return [
+            f"{item['label']}: {item['value']}"
+            for item in additional
+            if any(term in item.get("label", "").casefold() for term in terms)
+        ]
+
+    history = matching("medical history", "health history", "condition")
+    medications = matching("medication", "medicine")
+    allergies = matching("allerg")
+    hpi_terms = ("onset", "timeline", "duration", "course", "pattern", "location", "severity", "temperature", "impact", "character", "progression", "aggravat", "reliev", "frequency", "trigger", "episode")
+    hpi = [
+        f"{item['label']}: {item['value']}"
+        for item in additional
+        if any(term in item.get("label", "").casefold() for term in hpi_terms)
+    ]
+    excluded = set(history + medications + allergies + hpi)
+    other_information = [
+        f"{item['label']}: {item['value']}"
+        for item in additional
+        if f"{item['label']}: {item['value']}" not in excluded
+    ]
+
+    def bullets(values: list[str], empty: str) -> str:
+        return "\n".join(f"- {value}" for value in values) if values else f"- {empty}"
+
+    unknown_lines = [f"{item['label']}: {item['value']}" for item in unknown]
+    if uncertain:
+        unknown_lines.extend(f"Uncertain report (clarify): {item}" for item in uncertain)
+    if not unknown_lines:
+        unknown_lines.append("No additional unknown items are recorded; this is not a complete assessment.")
+    positive_text = ", ".join(reported) if reported else "none specifically established"
+    negative_text = ", ".join(denied) if denied else "none explicitly recorded"
+    uncertainty_text = f" Uncertain reports requiring clarification: {', '.join(uncertain)}." if uncertain else ""
+    prior_facts = [
+        item for item in additional
+        if any(term in item.get("label", "").casefold() for term in ("previous episode", "similar episode", "prior episode"))
+    ]
+    prior_summary = "; ".join(item["value"] for item in prior_facts) if prior_facts else "not yet established"
+    hpi_summary = []
+    temperature_unit_unknown = any(item.get("domain") == "temperature_unit" for item in unknown)
+    for item in additional:
+        label = item.get("label", "").casefold()
+        if any(term in label for term in hpi_terms) and not any(term in label for term in ("previous episode", "similar episode", "prior episode")):
+            value = item["value"]
+            if item.get("domain") == "measured_temperature" and temperature_unit_unknown:
+                value = f"{value} (unit not confirmed)"
+            hpi_summary.append(f"{item['label']}: {value}")
+    history_summary = "; ".join(item["value"] for item in additional if "medical history" in item.get("label", "").casefold() or "condition" in item.get("label", "").casefold()) or "not yet obtained"
+    medication_summary = "; ".join(
+        item["value"] for item in additional
+        if item.get("domain") == "medication_use" or item.get("label", "").casefold() in {"current medicines", "medication use"}
+    ) or "; ".join(medications) or "not yet obtained"
+    allergy_summary = "; ".join(item["value"] for item in additional if "allerg" in item.get("label", "").casefold()) or "not yet obtained"
+    unknown_summary = "; ".join(unknown_lines) if unknown else "none recorded"
+
+    return "\n".join([
+        "Main Concern:",
+        f"{complaint}.",
+        "",
+        "History of Present Illness:",
+        bullets(hpi, "Onset and course not yet established."),
+        "",
+        "Positive Findings:",
+        bullets(reported, "No specific positive symptom extracted."),
+        "",
+        "Relevant Negative Findings:",
+        bullets(denied, "No explicit relevant symptom denials recorded."),
+        "",
+        "Relevant Medical History:",
+        bullets(history, "Not yet obtained."),
+        "",
+        "Current Medications:",
+        bullets(medications, "Not yet obtained."),
+        "",
+        "Known Allergies:",
+        bullets(allergies, "Not yet obtained."),
+        "",
+        "Additional Information:",
+        bullets(other_information, "No other additional information recorded."),
+        "",
+        "Information Not Yet Known:",
+        bullets(unknown_lines, "No additional unknown items recorded."),
+        "",
+        "Potential Safety Concerns:",
+        bullets([f"Deterministic screen matched: {item}. Follow the safety response in the original conversation." for item in safety], "No configured emergency phrase matched; this limited screen does not rule out an emergency."),
+        "",
+        "Summary for Doctor Review:",
+        f"Main concern: {complaint}. History of present illness: {'; '.join(hpi_summary) or 'not yet established'}. "
+        f"Positive findings: {positive_text}. Explicitly denied: {negative_text}. "
+        f"Relevant medical history: {history_summary}. Previous episodes: {prior_summary}. "
+        f"Medication use: {medication_summary}. Known allergies: {allergy_summary}. "
+        f"Information not yet established: {unknown_summary}.{uncertainty_text} "
+        f"Verify the reported history, source wording, and any patient corrections; unknowns are not negative findings. This is an organizational summary, not a diagnosis or treatment recommendation.",
+    ])

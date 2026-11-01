@@ -189,7 +189,6 @@ Run the backend from PowerShell:
 
 ```powershell
 cd E:\Desktop\CaretAI\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
 Open `http://localhost:8000/docs` to try the API. `POST /conversations` starts an intake with `main_concern`, optional `mode`, `language`, and `reporter`; send answers to `POST /conversations/{visit_id}/messages`. Completing the guided questions automatically saves a `Draft` report. `POST /conversations/{visit_id}/draft-report` saves an incomplete draft too, keeping unanswered and unknown details visible. `GET /conversations/{visit_id}` returns the saved visit and chronological transcript. Existing `/visits`, `/messages`, and `/reports` routes use the same SQLite store.

@@ -5933,6 +5933,12 @@ footer {
   font-size: 8px;
 }
 
+.consultation-progress small {
+  color: var(--ink-soft);
+  font-size: 7px;
+  line-height: 1.4;
+}
+
 .consultation-side-panel > .button {
   width: 100%;
   margin-top: auto;

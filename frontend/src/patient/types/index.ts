@@ -45,8 +45,26 @@ export type IconName =
   | "stethoscope"
   | "inbox";
 
+export type ClinicalFact = {
+  label: string;
+  value: string;
+  normalized_value?: string;
+  original_wording?: string;
+  source_question?: string | null;
+  question_id?: string | null;
+  evidence_reference?: { patient_message_id?: string | null; assistant_message_id?: string | null };
+  evidence_references?: { patient_message_id?: string | null; assistant_message_id?: string | null }[];
+  status: string;
+  category?: string;
+  domain?: string;
+  confirmation?: string;
+  source_message_ids: string[];
+  clarification_required?: boolean;
+  corrected?: boolean;
+};
+
 export type VisitRecord = {
-  id: number;
+  id: string | number;
   date: string;
   mode: "Chat" | "Voice";
   language: "বাংলা" | "English";
@@ -59,6 +77,24 @@ export type VisitRecord = {
   quotes: string[];
   summary: string;
   notMentioned: { label: string; value: string }[];
+  clinicalFacts?: {
+    chiefConcern: string;
+    reportedSymptoms: string[];
+    deniedSymptoms: string[];
+    uncertainSymptoms: string[];
+    additionalInformation: ClinicalFact[];
+    unknownInformation: ClinicalFact[];
+    potentialSafetyConcerns: string[];
+    questionAnswerHistory?: {
+      question_id?: string | null;
+      source_question?: string | null;
+      patient_answer: string;
+      clinical_domain: string;
+      extracted_facts: { label: string; value: string; status: string; domain?: string }[];
+      evidence_reference: { patient_message_id?: string | null; assistant_message_id?: string | null };
+    }[];
+    facts: ClinicalFact[];
+  };
   review: {
     status: "Waiting for doctor review" | "Reviewed";
     doctor?: string;

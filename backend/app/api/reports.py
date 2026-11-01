@@ -1,6 +1,7 @@
 """API routes for saved doctor-review report drafts."""
 
 from typing import List
+from uuid import UUID
 from fastapi import APIRouter, HTTPException
 
 from app.database.client import database_connection
@@ -25,7 +26,7 @@ def create_report(report: ReportCreate):
 
 
 @router.get("/", response_model=List[ReportListItem])
-def list_saved_reports(visit_id: int | None = None, status: str | None = None):
+def list_saved_reports(visit_id: UUID | None = None, status: str | None = None):
     """List reports, optionally filtered by visit ID or status."""
     try:
         with database_connection() as connection:
@@ -39,7 +40,7 @@ def list_saved_reports(visit_id: int | None = None, status: str | None = None):
 
 
 @router.put("/{report_id}", response_model=ReportResponse)
-def update_saved_report(report_id: int, update: ReportUpdate):
+def update_saved_report(report_id: UUID, update: ReportUpdate):
     """Update a report's review status or doctor-edited summary."""
     try:
         values = update.model_dump(exclude_unset=True)

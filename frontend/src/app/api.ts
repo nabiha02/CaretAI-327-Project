@@ -2,7 +2,45 @@ import type { VisitRecord } from "../patient/types";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
-export type ApiVisit = VisitRecord & {
+export type PatientClinicalFact = {
+  label: string;
+  value: string;
+  normalized_value?: string;
+  original_wording?: string;
+  source_question?: string | null;
+  question_id?: string | null;
+  evidence_reference?: { patient_message_id?: string | null; assistant_message_id?: string | null };
+  evidence_references?: { patient_message_id?: string | null; assistant_message_id?: string | null }[];
+  status: "reported" | "denied" | "uncertain" | "conflicting" | "corrected" | "unknown" | "declined" | "unanswered" | "not_asked";
+  category?: "chief_complaint" | "history_of_present_illness" | "clinical_findings" | "medical_background" | "additional_information";
+  domain?: string;
+  confirmation?: string;
+  source_message_ids: string[];
+  clarification_required?: boolean;
+  corrected?: boolean;
+};
+
+export type PatientClinicalFacts = {
+  chiefConcern: string;
+  reportedSymptoms: string[];
+  deniedSymptoms: string[];
+  uncertainSymptoms: string[];
+  additionalInformation: PatientClinicalFact[];
+  unknownInformation: PatientClinicalFact[];
+  potentialSafetyConcerns: string[];
+  questionAnswerHistory?: {
+    question_id?: string | null;
+    source_question?: string | null;
+    patient_answer: string;
+    clinical_domain: string;
+    extracted_facts: { label: string; value: string; status: string; domain?: string }[];
+    evidence_reference: { patient_message_id?: string | null; assistant_message_id?: string | null };
+  }[];
+  facts: PatientClinicalFact[];
+};
+
+export type ApiVisit = Omit<VisitRecord, "id" | "clinicalFacts"> & { id: string } & {
+  clinicalFacts?: PatientClinicalFacts;
   status: "In Progress" | "Confirmed" | "Reviewed";
   review: VisitRecord["review"] & {
     patientConfirmed?: boolean;
@@ -16,16 +54,16 @@ export type ApiVisitSummary = Pick<
 >;
 
 export type ApiMessage = {
-  id: number;
-  visit_id: number;
+  id: string;
+  visit_id: string;
   author: "CARETAI" | "Patient" | "Caregiver" | "Doctor";
   text: string;
   created_at: string;
 };
 
 export type ApiReport = {
-  id: number;
-  visit_id: number;
+  id: string;
+  visit_id: string;
   report_name: string;
   status: "Draft" | "Pending" | "Shared" | "Available" | "Requested";
   summary: string | null;
@@ -33,7 +71,22 @@ export type ApiReport = {
   updated_at?: string;
 };
 
-export type ConversationProgress = { answered: number; total: number };
+export type ConversationProgress = {
+  answered: number;
+  asked: number;
+  status: "collecting" | "completed" | "incomplete" | "escalated";
+  completion_reason: "clinical_coverage" | "incomplete_assessment" | "no_relevant_domains" | "safety_escalation" | null;
+  completed: boolean;
+  stopped_for_safety: boolean;
+  workflow_percent: number;
+  coverage: {
+    explored: number;
+    relevant: number;
+    completion_ready: boolean;
+    domains: Record<string, "covered" | "unknown" | "declined" | "unanswered" | "not_covered">;
+    core_domains: string[];
+  };
+};
 export type ConversationDetail = {
   visit: ApiVisit;
   messages: ApiMessage[];
@@ -46,8 +99,8 @@ export type ConversationStart = {
   reporter: "Patient" | "Caregiver";
 };
 export type ConversationStartResult = ConversationDetail & {
-  next_question: string;
-  draft_report: null;
+  next_question: string | null;
+  draft_report: ApiReport | null;
 };
 export type ConversationMessageResult = {
   visit: ApiVisit;
@@ -89,11 +142,11 @@ export function listVisits(): Promise<ApiVisitSummary[]> {
   return apiRequest<ApiVisitSummary[]>("/visits/");
 }
 
-export function getVisit(visitId: number): Promise<ApiVisit> {
+export function getVisit(visitId: string): Promise<ApiVisit> {
   return apiRequest<ApiVisit>(`/visits/${visitId}`);
 }
 
-export function getConversation(visitId: number): Promise<ConversationDetail> {
+export function getConversation(visitId: string): Promise<ConversationDetail> {
   return apiRequest<ConversationDetail>(`/conversations/${visitId}`);
 }
 
@@ -104,21 +157,21 @@ export function startConversation(payload: ConversationStart): Promise<Conversat
   });
 }
 
-export function sendConversationMessage(visitId: number, text: string): Promise<ConversationMessageResult> {
+export function sendConversationMessage(visitId: string, text: string): Promise<ConversationMessageResult> {
   return apiRequest<ConversationMessageResult>(`/conversations/${visitId}/messages`, {
     method: "POST",
     body: JSON.stringify({ text }),
   });
 }
 
-export function createDraftReport(visitId: number): Promise<{ report: ApiReport; visit: ApiVisit }> {
+export function createDraftReport(visitId: string): Promise<{ report: ApiReport; visit: ApiVisit }> {
   return apiRequest<{ report: ApiReport; visit: ApiVisit }>(`/conversations/${visitId}/draft-report`, {
     method: "POST",
   });
 }
 
 export function confirmVisit(
-  visitId: number,
+  visitId: string,
   reviewedFields: Record<string, string>,
 ): Promise<{ visit: ApiVisit; report: ApiReport }> {
   return apiRequest<{ visit: ApiVisit; report: ApiReport }>(`/visits/${visitId}/confirm`, {
@@ -127,7 +180,7 @@ export function confirmVisit(
   });
 }
 
-export function listReports(visitId?: number): Promise<ApiReport[]> {
+export function listReports(visitId?: string): Promise<ApiReport[]> {
   const query = visitId === undefined ? "" : `?visit_id=${encodeURIComponent(visitId)}`;
   return apiRequest<ApiReport[]>(`/reports/${query}`);
 }

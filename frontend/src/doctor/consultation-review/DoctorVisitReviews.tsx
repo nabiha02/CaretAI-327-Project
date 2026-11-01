@@ -20,7 +20,8 @@ type VisitReviewItem = {
   patientName: string;
   initials: string;
   patientCode: string;
-  visitNumber: number;
+  visitNumber?: number;
+  savedVisitId?: string;
   kind: ReviewKind;
   label: string;
   date: string;
@@ -184,7 +185,7 @@ export default function DoctorVisitReviews({
 }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<ReviewStatus | "All">("All");
-  const [selectedSavedVisitId, setSelectedSavedVisitId] = useState<number | null>(null);
+  const [selectedSavedVisitId, setSelectedSavedVisitId] = useState<string | null>(null);
   const [savedConversation, setSavedConversation] = useState<ConversationDetail | null>(null);
   const [savedDraft, setSavedDraft] = useState<ApiReport | null>(null);
   const [savedDetailLoading, setSavedDetailLoading] = useState(false);
@@ -197,7 +198,7 @@ export default function DoctorVisitReviews({
         patientName: "Local patient record",
         initials: "LP",
         patientCode: "Local demo",
-        visitNumber: visit.id,
+        savedVisitId: visit.id,
         kind: "current",
         label: "Saved local visit",
         date: visit.date,
@@ -286,13 +287,13 @@ export default function DoctorVisitReviews({
                 role="button"
                 tabIndex={0}
                 key={item.id}
-                aria-label={savedVisits === null ? `Open simulated profile for ${item.patientName}` : `Open saved draft for visit ${item.visitNumber}`}
-                onClick={() => savedVisits === null ? onOpenPatient(item.patientId) : setSelectedSavedVisitId(item.visitNumber)}
+                aria-label={savedVisits === null ? `Open simulated profile for ${item.patientName}` : `Open saved draft for ${item.label}`}
+                onClick={() => savedVisits === null ? onOpenPatient(item.patientId) : setSelectedSavedVisitId(item.savedVisitId ?? null)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
                     if (savedVisits === null) onOpenPatient(item.patientId);
-                    else setSelectedSavedVisitId(item.visitNumber);
+                    else setSelectedSavedVisitId(item.savedVisitId ?? null);
                   }
                 }}
               >
@@ -306,7 +307,7 @@ export default function DoctorVisitReviews({
                 </div>
 
                 <div className="doctor-review-card__concern">
-                  <span>{item.label} · Visit #{item.visitNumber}</span>
+                  <span>{item.label}{item.visitNumber ? ` · Visit #${item.visitNumber}` : ""}</span>
                   <strong>{item.concern}</strong>
                 </div>
 
@@ -342,9 +343,9 @@ export default function DoctorVisitReviews({
         )}
 
         {savedVisits !== null && selectedSavedVisitId !== null && (
-          <section className="doctor-review-card" style={{ marginTop: 20, cursor: "default" }} aria-label={`Saved draft for visit ${selectedSavedVisitId}`}>
+          <section className="doctor-review-card" style={{ marginTop: 20, cursor: "default" }} aria-label="Saved visit draft">
             <div className="doctor-section-heading">
-              <div><h2>Saved visit #{selectedSavedVisitId}</h2><p>Local, read-only patient-reported draft and transcript</p></div>
+              <div><h2>Saved visit</h2><p>Local, read-only patient-reported draft and transcript</p></div>
               <button type="button" onClick={() => { setSelectedSavedVisitId(null); setSavedConversation(null); setSavedDraft(null); }}>Close</button>
             </div>
             {savedDetailLoading && <p>Loading saved transcript and draft…</p>}

@@ -1,7 +1,7 @@
 """Pydantic schemas for patient visits."""
 
-from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Any
+from uuid import UUID
 from pydantic import BaseModel, Field
 
 
@@ -72,13 +72,14 @@ class VisitCreate(VisitBase):
 
 
 class VisitResponse(VisitBase):
-    id: int
+    id: UUID
+    clinicalFacts: Optional[dict[str, Any]] = None
 
     model_config = {"from_attributes": True}
 
 
 class VisitListItem(BaseModel):
-    id: int
+    id: UUID
     date: str
     mode: str
     language: str

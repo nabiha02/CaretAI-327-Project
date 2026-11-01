@@ -1,7 +1,8 @@
 """SQLite storage for the local CARETAI demo backend.
 
-The local database keeps the conversation and generated draft available across
-server restarts. Set CARETAI_DB_PATH to choose a different database file.
+New local rows use UUID primary keys to match Supabase and the frontend. When
+opening a legacy integer-key database, an additive public_id column preserves
+its existing rows and relationships while presenting the same UUID API IDs.
 """
 
 from contextlib import contextmanager
@@ -9,9 +10,35 @@ import os
 from pathlib import Path
 import sqlite3
 from typing import Iterator
+from uuid import uuid4
 
 
 DEFAULT_DATABASE_PATH = Path(__file__).resolve().parents[2] / "data" / "caretai.sqlite3"
+
+
+def _ensure_public_ids(connection: sqlite3.Connection, table: str) -> None:
+    columns = {row["name"]: row for row in connection.execute(f'PRAGMA table_info("{table}")')}
+    if "public_id" not in columns:
+        # Fresh UUID-keyed tables already store the canonical ID in id.
+        id_type = str(columns["id"]["type"]).upper()
+        if id_type in {"TEXT", "UUID"}:
+            return
+        connection.execute(f'ALTER TABLE "{table}" ADD COLUMN public_id TEXT')
+    rows = connection.execute(f'SELECT id FROM "{table}" WHERE public_id IS NULL').fetchall()
+    for row in rows:
+        connection.execute(
+            f'UPDATE "{table}" SET public_id = ? WHERE id = ?',
+            (str(uuid4()), row["id"]),
+        )
+    connection.execute(
+        f'CREATE UNIQUE INDEX IF NOT EXISTS "{table}_public_id_idx" ON "{table}"(public_id)'
+    )
+
+
+def _ensure_column(connection: sqlite3.Connection, table: str, name: str, declaration: str) -> None:
+    columns = {row["name"] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+    if name not in columns:
+        connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {declaration}')
 
 
 @contextmanager
@@ -29,7 +56,7 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS visits (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT PRIMARY KEY,
                 date TEXT NOT NULL,
                 mode TEXT NOT NULL,
                 language TEXT NOT NULL,
@@ -47,19 +74,22 @@ def database_connection() -> Iterator[sqlite3.Connection]:
                 followup TEXT,
                 intake_step INTEGER NOT NULL DEFAULT 0,
                 completed INTEGER NOT NULL DEFAULT 0,
+                "askedQuestionIds" TEXT NOT NULL DEFAULT '[]',
+                "coveredFactIds" TEXT NOT NULL DEFAULT '[]',
+                "safetyEscalated" INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+                id TEXT PRIMARY KEY,
+                visit_id TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
                 author TEXT NOT NULL,
                 text TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS messages_visit_id_idx ON messages(visit_id, id);
             CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+                id TEXT PRIMARY KEY,
+                visit_id TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
                 report_name TEXT NOT NULL,
                 status TEXT NOT NULL,
                 summary TEXT,
@@ -69,6 +99,16 @@ def database_connection() -> Iterator[sqlite3.Connection]:
             CREATE INDEX IF NOT EXISTS reports_visit_id_idx ON reports(visit_id, id);
             """
         )
+
+        # Additive local upgrade: old rows and their integer relationships remain intact.
+        _ensure_column(connection, "visits", "intake_step", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "visits", "completed", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "visits", "askedQuestionIds", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(connection, "visits", "coveredFactIds", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(connection, "visits", "safetyEscalated", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_public_ids(connection, "visits")
+        _ensure_public_ids(connection, "messages")
+        _ensure_public_ids(connection, "reports")
         yield connection
         connection.commit()
     except Exception:

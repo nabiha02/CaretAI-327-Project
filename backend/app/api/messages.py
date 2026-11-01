@@ -1,6 +1,7 @@
 """API routes for saved patient, caregiver, and assistant messages."""
 
 from typing import List
+from uuid import UUID
 from fastapi import APIRouter, HTTPException
 
 from app.database.client import database_connection
@@ -25,7 +26,7 @@ def create_message(message: MessageCreate):
 
 
 @router.get("/", response_model=List[MessageListItem])
-def list_saved_messages(visit_id: int | None = None):
+def list_saved_messages(visit_id: UUID | None = None):
     """List messages, optionally filtered by visit ID."""
     try:
         with database_connection() as connection:

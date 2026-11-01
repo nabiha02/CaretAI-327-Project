@@ -1,8 +1,10 @@
 """End-to-end API checks for saving a patient conversation and doctor draft."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
+from uuid import UUID
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -15,7 +17,9 @@ class ConversationFlowTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.database_path = Path(self.temp_dir.name) / "test.sqlite3"
         self.previous_database_path = os.environ.get("CARETAI_DB_PATH")
+        self.previous_ai_enabled = os.environ.get("CARETAI_AI_ENABLED")
         os.environ["CARETAI_DB_PATH"] = str(self.database_path)
+        os.environ["CARETAI_AI_ENABLED"] = "false"
         self.client = TestClient(app)
 
     def tearDown(self):
@@ -24,10 +28,14 @@ class ConversationFlowTests(unittest.TestCase):
             os.environ.pop("CARETAI_DB_PATH", None)
         else:
             os.environ["CARETAI_DB_PATH"] = self.previous_database_path
+        if self.previous_ai_enabled is None:
+            os.environ.pop("CARETAI_AI_ENABLED", None)
+        else:
+            os.environ["CARETAI_AI_ENABLED"] = self.previous_ai_enabled
         self.temp_dir.cleanup()
 
     def start_conversation(self, **overrides):
-        payload = {"main_concern": "Cough for a few days", "reporter": "Caregiver"}
+        payload = {"main_concern": "Cough", "reporter": "Caregiver"}
         payload.update(overrides)
         response = self.client.post("/conversations", json=payload)
         self.assertEqual(response.status_code, 201, response.text)
@@ -36,16 +44,26 @@ class ConversationFlowTests(unittest.TestCase):
     def test_conversation_saves_transcript_and_draft_with_unknowns(self):
         started = self.start_conversation()
         visit_id = started["visit"]["id"]
-        self.assertEqual(started["progress"], {"answered": 0, "total": 6})
+        self.assertEqual(str(UUID(visit_id)), visit_id)
+        for message in started["messages"]:
+            self.assertEqual(str(UUID(message["id"])), message["id"])
+            self.assertEqual(message["visit_id"], visit_id)
+        self.assertEqual(started["progress"]["answered"], 0)
+        self.assertEqual(started["progress"]["asked"], 1)
+        self.assertEqual(started["progress"]["status"], "collecting")
+        self.assertIn("domains", started["progress"]["coverage"])
         self.assertEqual(started["messages"][0]["author"], "Caregiver")
 
         answers = [
             "About two days ago; it has not improved.",
-            "Mostly at night.",
-            "Sleep has been interrupted.",
+            "No breathing difficulty or wheezing.",
             "Actually, I should add that the throat is sore.",
-            "I don't know",
-            "Not sure",
+            "No blood when coughing or rapidly worsening breathing.",
+            "No, I have not had a similar cough before.",
+            "No existing conditions, hospital stays, operations, or relevant family history.",
+            "No current medicines or supplements, and I took nothing for this cough.",
+            "No known allergies.",
+            "It is a dry cough with some mucus, mostly at night.",
         ]
         final = None
         for answer in answers:
@@ -55,19 +73,29 @@ class ConversationFlowTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             final = response.json()
 
-        self.assertEqual(final["progress"], {"answered": 6, "total": 6})
+        self.assertEqual(final["progress"]["answered"], 9)
+        self.assertEqual(final["progress"]["status"], "completed")
+        self.assertEqual(final["progress"]["completion_reason"], "clinical_coverage")
         report = final["draft_report"]
+        self.assertEqual(str(UUID(report["id"])), report["id"])
+        self.assertEqual(report["visit_id"], visit_id)
         self.assertEqual(report["status"], "Draft")
+        stored = sqlite3.connect(self.database_path)
+        visit_id_type = next(row[2] for row in stored.execute("PRAGMA table_info(visits)") if row[1] == "id")
+        self.assertEqual(visit_id_type, "TEXT")
+        self.assertEqual(stored.execute("SELECT id FROM visits").fetchone()[0], visit_id)
+        self.assertEqual(stored.execute("SELECT visit_id FROM messages WHERE id = ?", (started["messages"][0]["id"],)).fetchone()[0], visit_id)
+        self.assertEqual(stored.execute("SELECT visit_id FROM reports WHERE id = ?", (report["id"],)).fetchone()[0], visit_id)
+        stored.close()
         self.assertIn("not a diagnosis", report["summary"])
-        self.assertIn("Patient/caregiver said they do not know", report["summary"])
-        self.assertIn("Not sure", report["summary"])
-        self.assertIn("Possible correction(s)", report["summary"])
+        self.assertIn("Not yet assessed", report["summary"])
+        self.assertIn("Patient corrections or additions", report["summary"])
         self.assertIn("Actually, I should add", report["summary"])
         self.assertIn("CARETAI:", report["summary"])
 
         saved = self.client.get(f"/conversations/{visit_id}")
         self.assertEqual(saved.status_code, 200)
-        self.assertEqual(len(saved.json()["messages"]), 14)
+        self.assertEqual(len(saved.json()["messages"]), 20)
         listed = self.client.get(f"/reports/?visit_id={visit_id}&status=Draft")
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(len(listed.json()), 1)
@@ -79,8 +107,8 @@ class ConversationFlowTests(unittest.TestCase):
         response = self.client.post(f"/conversations/{visit_id}/draft-report")
         self.assertEqual(response.status_code, 201, response.text)
         draft = response.json()["report"]["summary"]
-        self.assertIn("Onset and change: Not yet asked", draft)
-        self.assertIn("Unknown or not yet reported", draft)
+        self.assertIn("Onset and course not yet established.", draft)
+        self.assertIn("Information Not Yet Obtained (unknown is not negative)", draft)
         self.assertIn("Doctor review:", draft)
 
         # The draft is persisted to disk, not held only in the request process.
@@ -157,9 +185,70 @@ class ConversationFlowTests(unittest.TestCase):
         self.assertEqual(visits[0]["id"], visit_id)
         self.assertTrue(visits[0]["review"]["patientConfirmed"])
 
+    def test_additive_legacy_sqlite_upgrade_preserves_rows_and_links(self):
+        legacy = sqlite3.connect(self.database_path)
+        legacy.executescript(
+            """
+            CREATE TABLE visits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL, mode TEXT NOT NULL, language TEXT NOT NULL,
+                status TEXT NOT NULL, duration TEXT, "mainConcern" TEXT NOT NULL,
+                onset TEXT NOT NULL, pattern TEXT,
+                "reportedInformation" TEXT NOT NULL DEFAULT '[]',
+                quotes TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL DEFAULT '',
+                "notMentioned" TEXT NOT NULL DEFAULT '[]', review TEXT NOT NULL DEFAULT '{}',
+                recommendations TEXT, followup TEXT,
+                intake_step INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                visit_id INTEGER NOT NULL REFERENCES visits(id),
+                author TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                visit_id INTEGER NOT NULL REFERENCES visits(id),
+                report_name TEXT NOT NULL, status TEXT NOT NULL, summary TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            INSERT INTO visits (id, date, mode, language, status, "mainConcern", onset,
+                "reportedInformation", quotes, summary, "notMentioned", review, created_at)
+                VALUES (41, '2026-10-20', 'Chat', 'English', 'In Progress', 'test concern',
+                'not provided', '["test detail"]', '["test concern"]', 'test summary',
+                '[]', '{"status":"Waiting for doctor review"}', '2026-10-20T00:00:00Z');
+            INSERT INTO messages (id, visit_id, author, text, created_at)
+                VALUES (51, 41, 'Patient', 'test concern', '2026-10-20T00:00:00Z');
+            INSERT INTO reports (id, visit_id, report_name, status, summary, created_at, updated_at)
+                VALUES (61, 41, 'test draft', 'Draft', 'test summary',
+                '2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z');
+            """
+        )
+        legacy.commit()
+        legacy.close()
+
+        visits = self.client.get("/visits/")
+        self.assertEqual(visits.status_code, 200, visits.text)
+        visit_id = visits.json()[0]["id"]
+        self.assertEqual(str(UUID(visit_id)), visit_id)
+        conversation = self.client.get(f"/conversations/{visit_id}")
+        self.assertEqual(conversation.status_code, 200, conversation.text)
+        self.assertEqual(conversation.json()["messages"][0]["text"], "test concern")
+        self.assertEqual(conversation.json()["messages"][0]["visit_id"], visit_id)
+        reports = self.client.get(f"/reports/?visit_id={visit_id}")
+        self.assertEqual(reports.status_code, 200, reports.text)
+        self.assertEqual(reports.json()[0]["summary"], "test summary")
+        self.assertEqual(str(UUID(reports.json()[0]["id"])), reports.json()[0]["id"])
+
+        check = sqlite3.connect(self.database_path)
+        self.assertEqual(check.execute("SELECT id FROM visits").fetchone()[0], 41)
+        self.assertEqual(check.execute("SELECT id FROM messages").fetchone()[0], 51)
+        self.assertEqual(check.execute("SELECT id FROM reports").fetchone()[0], 61)
+        check.close()
+
     def test_bengali_prompt_and_validation_errors(self):
         started = self.start_conversation(language="বাংলা", main_concern="কাশি")
-        self.assertIn("কবে শুরু", started["next_question"])
+        self.assertIn("কাশি কখন শুরু", started["next_question"] )
         self.assertEqual(started["visit"]["language"], "বাংলা")
         persisted = self.client.get(f"/visits/{started['visit']['id']}")
         self.assertEqual(persisted.status_code, 200, persisted.text)
@@ -170,6 +259,10 @@ class ConversationFlowTests(unittest.TestCase):
         )
         self.assertEqual(
             self.client.post("/conversations/999/messages", json={"text": "reply"}).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.post("/conversations/00000000-0000-4000-8000-000000000001/messages", json={"text": "reply"}).status_code,
             404,
         )
 
