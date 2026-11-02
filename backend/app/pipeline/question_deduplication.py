@@ -21,6 +21,9 @@ _SEMANTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aggravating_factors", re.compile(r"\b(?:make .* worse|makes .* worse|worsen|worse with|trigger|bring .* on|aggravat)\b", re.I)),
     ("relieving_factors", re.compile(r"\b(?:make .* better|makes .* better|better with|reliev|ease|improv)\b", re.I)),
     ("daily_impact", re.compile(r"\b(?:affect(?:ing)?|impact|daily activities|sleep|eating|work or study|usual activities)\b", re.I)),
+    ("hydration", re.compile(r"\b(?:drink(?:ing)? fluids?|fluid intake|urinate|urination|urine output|dehydrat(?:ed|ion))\b", re.I)),
+    ("travel_exposure", re.compile(r"\b(?:travel|trips?|expos(?:ure|ed))\b", re.I)),
+    ("sick_contacts", re.compile(r"\b(?:sick contacts?|anyone.*(?:sick|ill|unwell)|family.*(?:sick|ill|unwell))\b", re.I)),
     ("medications", re.compile(r"\b(?:medications?|medicines?|drugs?|taking (?:anything|medicine)|dose)\b", re.I)),
     ("allergies", re.compile(r"\b(?:allerg(?:y|ies)|sensitivities|reaction to)\b", re.I)),
     ("medical_history", re.compile(r"\b(?:health condition|medical history|health history|past conditions?)\b", re.I)),
@@ -43,7 +46,11 @@ _TOPIC_DOMAINS: dict[str, frozenset[str]] = {
     "fever_temperature": frozenset({"temperature", "severity"}),
     "fever_associated": frozenset({"associated_symptoms"}),
     "fever_neurologic_warning": frozenset({"warning_signs"}),
-    "fever_hydration": frozenset({"daily_impact"}),
+    "fever_neurologic_clarification": frozenset({"warning_signs"}),
+    "fever_hydration": frozenset({"hydration"}),
+    "fever_impact": frozenset({"daily_impact"}),
+    "fever_exposure": frozenset({"travel_exposure"}),
+    "fever_contacts": frozenset({"sick_contacts"}),
     "fever_pattern": frozenset({"frequency_pattern", "progression"}),
     "fever_treatment": frozenset({"medications", "response"}),
     "headache_onset": frozenset({"onset_duration"}),
@@ -137,6 +144,8 @@ def is_semantic_duplicate(
         if not same_text and not (domains and previous_domains and domains <= previous_domains):
             continue
         if asks_for_clarification and _unknown_answer(previous.get("answer")):
+            continue
+        if topic_id == "fever_neurologic_clarification" and previous.get("question_id") == "fever_neurologic_warning":
             continue
         return True
     return False

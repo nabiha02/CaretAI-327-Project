@@ -48,23 +48,35 @@ def build_draft_report(
     if facts.get("uncertainSymptoms"):
         lines.append("Uncertain or conflicting symptoms:")
         lines.extend(f"- {item} (verify against source)" for item in facts["uncertainSymptoms"])
-    if facts.get("additionalInformation"):
+    medications = [item for item in facts.get("medications", []) if isinstance(item, dict)]
+    if medications:
+        lines.append("Reported medications (grouped by medicine):")
+        for item in medications:
+            name = item.get("name") or "Medication name not established"
+            amount = f"reported amount {item['amount']}" if item.get("amount") else "amount: Unknown"
+            source_ids = ", ".join(item.get("source_message_ids", [])) or "patient-confirmed review field"
+            lines.append(
+                f"- {name}; use: {item.get('use', 'Unknown')}; {amount}; "
+                f"strength: {item.get('strength', 'Unknown')}; formulation: {item.get('formulation', 'Unknown')}; "
+                f"frequency: {item.get('frequency', 'Unknown')}; response: {item.get('response', 'Unknown')}; evidence: {source_ids}"
+            )
+    additional = [
+        item for item in facts.get("additionalInformation", [])
+        if isinstance(item, dict) and not str(item.get("domain", "")).startswith("medication_")
+    ]
+    if additional:
         lines.append("Additional reported information:")
-        lines.extend(
-            f"- {item['label']}: {item['value']}"
-            for item in facts["additionalInformation"]
-            if isinstance(item, dict)
-        )
-    if facts.get("unknownInformation"):
+        lines.extend(f"- {item['label']}: {item['value']}" for item in additional)
+    unknown = [
+        item for item in facts.get("unknownInformation", [])
+        if isinstance(item, dict) and not (medications and str(item.get("domain", "")).startswith("medication_"))
+    ]
+    if unknown:
         lines.extend([
             "",
             "Information Not Yet Obtained (unknown is not negative):",
         ])
-        lines.extend(
-            f"- {item['label']}: {item['value']}"
-            for item in facts["unknownInformation"]
-            if isinstance(item, dict)
-        )
+        lines.extend(f"- {item['label']}: {item['value']}" for item in unknown)
 
     paired_history = facts.get("questionAnswerHistory", [])
     if paired_history:
@@ -81,7 +93,7 @@ def build_draft_report(
         "Canonical Clinical Fact Register (normalized; evidence linked):",
     ])
     for item in facts.get("facts", []):
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or str(item.get("domain", "")).startswith("medication_"):
             continue
         source_ids = item.get("source_message_ids", [])
         evidence = ", ".join(source_ids) if source_ids else "patient-confirmed review field; original transcript retained"
@@ -90,6 +102,9 @@ def build_draft_report(
         source_question = item.get("source_question")
         question = f"; source question: {source_question}" if source_question else ""
         lines.append(f"- [{category} | {status}] {item.get('label', 'Fact')}: {item.get('value', '')}; evidence: {evidence}{question}")
+    for item in medications:
+        source_ids = ", ".join(item.get("source_message_ids", [])) or "patient-confirmed review field"
+        lines.append(f"- [medical_background | reported] Medication: {item.get('name') or 'Name not established'}; use: {item.get('use', 'Unknown')}; evidence: {source_ids}")
 
     patient_messages_by_id = {
         message.get("id"): message

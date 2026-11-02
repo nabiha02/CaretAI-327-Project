@@ -1,6 +1,6 @@
 import type { VisitRecord } from "../patient/types";
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || `http://${window.location.hostname}:8000`).replace(/\/$/, "");
 
 export type PatientClinicalFact = {
   label: string;
@@ -20,12 +20,26 @@ export type PatientClinicalFact = {
   corrected?: boolean;
 };
 
+export type PatientMedicationFact = {
+  name: string | null;
+  status: "reported" | "denied" | "uncertain" | "corrected";
+  use: string;
+  amount: string | null;
+  strength: string;
+  formulation: string;
+  frequency: string;
+  response: string;
+  source_message_ids: string[];
+  corrected?: boolean;
+};
+
 export type PatientClinicalFacts = {
   chiefConcern: string;
   reportedSymptoms: string[];
   deniedSymptoms: string[];
   uncertainSymptoms: string[];
   additionalInformation: PatientClinicalFact[];
+  medications?: PatientMedicationFact[];
   unknownInformation: PatientClinicalFact[];
   potentialSafetyConcerns: string[];
   questionAnswerHistory?: {
@@ -111,6 +125,12 @@ export type ConversationMessageResult = {
   draft_report: ApiReport | null;
 };
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has("Content-Type")) {
@@ -119,7 +139,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+    response = await fetch(`${API_BASE_URL}${path}`, { ...init, credentials: "include", headers });
   } catch {
     throw new Error("Cannot reach the local CARETAI API. Start the FastAPI server and try again.");
   }
@@ -132,10 +152,62 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the status-based message when the server did not return JSON.
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
 
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+export type AuthRole = "patient" | "caregiver" | "doctor";
+
+export type AuthUser = {
+  id: string;
+  full_name: string;
+  email: string;
+  role: AuthRole;
+  date_of_birth?: string | null;
+  patient_name?: string | null;
+  patient_date_of_birth?: string | null;
+  caregiver_relationship?: string | null;
+};
+
+export type AccountRegistration = {
+  full_name: string;
+  email: string;
+  password: string;
+  role: AuthRole;
+  date_of_birth?: string | null;
+  patient_name?: string | null;
+  patient_date_of_birth?: string | null;
+  caregiver_relationship?: string | null;
+};
+
+export function registerAccount(payload: AccountRegistration): Promise<AuthUser> {
+  return apiRequest<AuthUser>("/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function signIn(payload: Pick<AccountRegistration, "email" | "password">): Promise<AuthUser> {
+  return apiRequest<AuthUser>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  try {
+    return await apiRequest<AuthUser>("/auth/me");
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return null;
+    throw error;
+  }
+}
+
+export function signOut(): Promise<void> {
+  return apiRequest<void>("/auth/logout", { method: "POST" });
 }
 
 export function listVisits(): Promise<ApiVisitSummary[]> {

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { startDemoSession, updateDemoDoctorReviewStatus, type DemoRole } from "../services/demoAuth";
+import { signIn } from "../../app/api";
+import { useAuth } from "../AuthContext";
 import { CaretaiBrand } from "../components/CaretaiBrand";
 import "../styles/sign-in.css";
 
 type FieldErrors = {
-  role?: string;
   email?: string;
   password?: string;
 };
@@ -70,7 +70,6 @@ function ProductPreview() {
 function ResetPasswordModal({ initialEmail, onClose }: { initialEmail: string; onClose: () => void }) {
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const closeTimer = useRef<number | null>(null);
@@ -99,11 +98,9 @@ function ResetPasswordModal({ initialEmail, onClose }: { initialEmail: string; o
     const normalizedEmail = email.trim();
     if (!emailPattern.test(normalizedEmail)) {
       setError("Enter a valid email address.");
-      setConfirmed(false);
       return;
     }
-    setError("");
-    setConfirmed(true);
+    setError("Password reset is not connected yet. No email has been sent.");
   };
 
   return (
@@ -137,12 +134,6 @@ function ResetPasswordModal({ initialEmail, onClose }: { initialEmail: string; o
             placeholder="you@example.com"
           />
           <span className="sign-in-field__error" id="reset-email-error" aria-live="polite">{error}</span>
-          {confirmed && (
-            <div className="reset-modal__confirmation" role="status">
-              <strong>Demo request received.</strong>
-              <span>Actual email delivery will be enabled when authentication is connected.</span>
-            </div>
-          )}
           <button className="reset-modal__submit" type="submit">Continue <span aria-hidden="true">→</span></button>
         </form>
         <button className="reset-modal__return" type="button" onClick={requestClose}>Return to Sign In</button>
@@ -153,52 +144,37 @@ function ResetPasswordModal({ initialEmail, onClose }: { initialEmail: string; o
 
 export default function SignInPage() {
   const navigate = useNavigate();
-  const [role, setRole] = useState<DemoRole | null>(null);
+  const { setUser } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [isLoading, setIsLoading] = useState(false);
-  const [demoResult, setDemoResult] = useState(false);
+  const [authError, setAuthError] = useState("");
   const [resetOpen, setResetOpen] = useState(false);
-  const submitTimer = useRef<number | null>(null);
-  const navigationTimer = useRef<number | null>(null);
-
-  useEffect(() => () => {
-    if (submitTimer.current) window.clearTimeout(submitTimer.current);
-    if (navigationTimer.current) window.clearTimeout(navigationTimer.current);
-  }, []);
 
   const validate = () => {
     const nextErrors: FieldErrors = {};
-    if (!role) nextErrors.role = "Select the demo role you want to preview.";
     if (!emailPattern.test(email.trim())) nextErrors.email = "Enter a valid email address.";
     if (!password) nextErrors.password = "Enter your password.";
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isLoading || !validate()) return;
     setIsLoading(true);
-    setDemoResult(false);
-    submitTimer.current = window.setTimeout(() => {
-      if (!role) return;
-      startDemoSession({ email, role });
-      if (role === "doctor") {
-        updateDemoDoctorReviewStatus(email.trim(), "approved");
-      }
+    setAuthError("");
+    try {
+      const user = await signIn({ email: email.trim(), password });
+      setUser(user);
+      navigate(user.role === "doctor" ? "/auth/doctor-verification" : "/patient/dashboard");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign in. Please try again.");
+    } finally {
       setIsLoading(false);
-      setDemoResult(true);
-      navigationTimer.current = window.setTimeout(() => {
-        navigate(
-          role === "doctor"
-            ? "/doctor/dashboard"
-            : "/patient/dashboard",
-        );
-      }, 650);
-    }, 700);
+    }
   };
 
   return (
@@ -221,38 +197,12 @@ export default function SignInPage() {
         <div className="sign-in-panel__mobile-brand"><CaretaiBrand /></div>
         <div className="sign-in-card">
           <header>
-            <span>DEMO MODE · FRONTEND ONLY</span>
-            <h2>Try CARETAI</h2>
-            <p>Choose a role to start a simulated session. No real account is authenticated.</p>
+            <span>SECURE ACCOUNT ACCESS</span>
+            <h2>Sign in to CARETAI</h2>
+            <p>Use the email and password you registered with.</p>
           </header>
 
           <form onSubmit={submit} noValidate>
-            <fieldset className={`sign-in-role ${errors.role ? "has-error" : ""}`}>
-              <legend>Demo role</legend>
-              <div>
-                {([
-                  ["patient", "Patient"],
-                  ["caregiver", "Caregiver"],
-                  ["doctor", "Doctor"],
-                ] as const).map(([value, label]) => (
-                  <button
-                    className={role === value ? "is-active" : ""}
-                    key={value}
-                    type="button"
-                    onClick={() => {
-                      setRole(value);
-                      setDemoResult(false);
-                      setErrors((current) => ({ ...current, role: undefined }));
-                    }}
-                    aria-pressed={role === value}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span className="sign-in-field__error" aria-live="polite">{errors.role}</span>
-            </fieldset>
-
             <div className={`sign-in-field ${errors.email ? "has-error" : ""}`}>
               <label htmlFor="sign-in-email">Email address</label>
               <input
@@ -263,7 +213,7 @@ export default function SignInPage() {
                 value={email}
                 onChange={(event) => {
                   setEmail(event.target.value);
-                  setDemoResult(false);
+                  setAuthError("");
                   if (errors.email) setErrors((current) => ({ ...current, email: undefined }));
                 }}
                 aria-invalid={Boolean(errors.email)}
@@ -275,7 +225,7 @@ export default function SignInPage() {
 
             <div className={`sign-in-field ${errors.password ? "has-error" : ""}`}>
               <div className="sign-in-field__label-row">
-                <label htmlFor="sign-in-password">Demo password <small>(not checked or stored)</small></label>
+                <label htmlFor="sign-in-password">Password</label>
                 <button type="button" onClick={() => setResetOpen(true)}>Forgot password?</button>
               </div>
               <div className="sign-in-password">
@@ -286,7 +236,7 @@ export default function SignInPage() {
                   value={password}
                   onChange={(event) => {
                     setPassword(event.target.value);
-                    setDemoResult(false);
+                    setAuthError("");
                     if (errors.password) setErrors((current) => ({ ...current, password: undefined }));
                   }}
                   aria-invalid={Boolean(errors.password)}
@@ -300,15 +250,10 @@ export default function SignInPage() {
               <span className="sign-in-field__error" id="sign-in-password-error" aria-live="polite">{errors.password}</span>
             </div>
 
-            {demoResult && (
-              <div className="sign-in-demo-result" role="status">
-                <span aria-hidden="true">✓</span>
-                <p><strong>Demo session ready.</strong> Opening the role-appropriate preview. No real account was authenticated.</p>
-              </div>
-            )}
+            {authError && <p className="sign-in-field__error" role="alert">{authError}</p>}
 
             <button className="sign-in-submit" type="submit" disabled={isLoading}>
-              {isLoading ? <><span className="sign-in-spinner" /> Starting demo…</> : <>Start Demo Session <span aria-hidden="true">→</span></>}
+              {isLoading ? <><span className="sign-in-spinner" /> Signing in…</> : <>Sign In <span aria-hidden="true">→</span></>}
             </button>
           </form>
 

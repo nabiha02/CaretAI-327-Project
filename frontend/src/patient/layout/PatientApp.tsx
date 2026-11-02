@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useBlocker, useLocation, useNavigate } from "react-router";
 import { Icon } from "../components/Icon";
 import { Button } from "../components/Button";
@@ -8,7 +8,6 @@ import { PatientHeader } from "../components/PatientHeader";
 import { LogoutConfirmation } from "../components/LogoutConfirmation";
 import { PreviousVisitContext } from "../components/PreviousVisitContext";
 import { patientRoutes } from "../data/navigation";
-import { demoVisits } from "../data/demoVisits";
 import "../styles/patient-review.css";
 import {
   confirmVisit as confirmVisitApi,
@@ -22,7 +21,7 @@ import {
   type ApiVisitSummary,
   type ConversationProgress,
 } from "../../app/api";
-import { getActiveDemoRole } from "../../auth/services/demoAuth";
+import { useAuth } from "../../auth/AuthContext";
 import type {
   IconName,
   SpeechRecognitionConstructor,
@@ -32,6 +31,35 @@ import type {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const readVisitUuid = (value: string | null): string | null => value && UUID_PATTERN.test(value) ? value : null;
+
+function calculateAge(dateOfBirth?: string | null): number | null {
+  if (!dateOfBirth) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOfBirth);
+  if (!match) return null;
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) return null;
+  const today = new Date();
+  let age = today.getFullYear() - year;
+  if (today.getMonth() + 1 < month || (today.getMonth() + 1 === month && today.getDate() < day)) age -= 1;
+  return age >= 0 ? age : null;
+}
+
+function getInitials(name: string): string {
+  return name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("") || "P";
+}
+
+function formatDateOfBirth(value?: string | null): string {
+  if (!value) return "Not provided";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return "Not provided";
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) return "Not provided";
+  return new Intl.DateTimeFormat("en", { dateStyle: "long", timeZone: "UTC" }).format(date);
+}
 
 type ReviewFieldKey = "concern" | "timeline" | "symptoms" | "denied" | "additional" | "healthHistory" | "medications" | "allergies" | "unknown";
 type ReviewInformation = Record<ReviewFieldKey, string>;
@@ -98,6 +126,16 @@ function describePatientReportedAnswers(answers: ReviewInformation): string {
 }
 
 export default function App() {
+  const { user } = useAuth();
+  const patientName = (user?.role === "caregiver" ? user.patient_name : user?.full_name)?.trim() || "Patient";
+  const patientDateOfBirth = user?.role === "caregiver" ? user.patient_date_of_birth : user?.date_of_birth;
+  const patientAge = calculateAge(patientDateOfBirth);
+  const patientAgeLabel = patientAge === null ? "" : `${patientAge} ${patientAge === 1 ? "year" : "years"} old`;
+  const patientDateOfBirthLabel = formatDateOfBirth(patientDateOfBirth);
+  const patientInitials = getInitials(patientName);
+  const accountName = user?.full_name?.trim() || "Account";
+  const accountRole = user?.role === "caregiver" ? "Caregiver" : user?.role === "doctor" ? "Doctor" : "Patient";
+  const accountInitials = getInitials(accountName);
   const location = useLocation();
   const navigate = useNavigate();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -108,9 +146,9 @@ export default function App() {
   const [notificationFilter, setNotificationFilter] = useState("All");
   const [readNotificationIds, setReadNotificationIds] = useState<number[]>([3, 4, 5]);
   const [account, setAccount] = useState({
-    name: "Chaiti",
-    email: "chaiti@example.com",
-    phone: "+880 1XXX-XXXXXX",
+    name: user?.full_name ?? "",
+    email: user?.email ?? "",
+    phone: "",
   });
   const [editingField, setEditingField] = useState<keyof typeof account | null>(null);
   const [preferredLanguage, setPreferredLanguage] = useState<"English" | "বাংলা">("বাংলা");
@@ -220,14 +258,11 @@ export default function App() {
       setConsultationMode("Voice");
       setConsultationInProgress(true);
     }
-    if (location.pathname === "/patient/follow-up" && followupParentId === null) setFollowupParentId(4);
     if (location.pathname === "/patient/follow-up/chat") {
-      setFollowupParentId((current) => current ?? 4);
       setConsultationMode("Chat");
       setConsultationInProgress(true);
     }
     if (location.pathname === "/patient/follow-up/voice") {
-      setFollowupParentId((current) => current ?? 4);
       setConsultationMode("Voice");
       setConsultationInProgress(true);
     }
@@ -351,7 +386,7 @@ export default function App() {
       id: 1,
       icon: "clipboard",
       title: "Your care plan has been updated",
-      description: "Your doctor added new recommendations to Visit #4.",
+      description: "Your doctor added new recommendations to a recent visit.",
       time: "2 hours ago",
       action: "View Care Plan",
       category: "Care Plan",
@@ -370,22 +405,22 @@ export default function App() {
     {
       id: 3,
       icon: "checkDocument",
-      title: "Visit #4 was reviewed",
+      title: "A recent visit was reviewed",
       description: "Your doctor has reviewed your confirmed visit information.",
       time: "Sep 29, 2026",
-      action: "View Visit",
+      action: "View Visits",
       category: "Visit",
-      destination: "/patient/visits/4",
+      destination: "/patient/visits",
     },
     {
       id: 4,
       icon: "chat",
-      title: "Visit #4 confirmed",
+      title: "A recent visit was confirmed",
       description: "Your consultation information has been successfully confirmed and saved.",
       time: "Sep 28, 2026",
-      action: "View Visit",
+      action: "View Visits",
       category: "Visit",
-      destination: "/patient/visits/4",
+      destination: "/patient/visits",
     },
     {
       id: 5,
@@ -410,8 +445,7 @@ export default function App() {
     setReadNotificationIds((current) => current.includes(id) ? current : [...current, id]);
     setNotificationsOpen(false);
     if (category === "Follow-up") {
-      setFollowupParentId(4);
-      setConsultationLanguage(demoVisits[0].language);
+      setFollowupParentId(null);
     }
     navigate(destination);
     notify(`${category} update opened`);
@@ -457,8 +491,8 @@ export default function App() {
     };
     text("CARETAI", 75, 90, 28, teal, 700);
     text("PATIENT CARE PLAN", 75, 145, 16, teal, 700);
-    text("Ayan Ahmed", 75, 195, 34, ink, 700);
-    text("8 years old · Child", 75, 228, 18, soft);
+    text(patientName, 75, 195, 34, ink, 700);
+    if (patientAgeLabel) text(patientAgeLabel, 75, 228, 18, soft);
     text("Last updated: September 28, 2026 · Updated by Doctor", 650, 195, 15, soft);
     rule(265);
     text("MEDICATIONS", 75, 315, 17, teal, 700);
@@ -498,7 +532,7 @@ export default function App() {
     text("This care plan contains recommendations provided by a doctor and cannot be edited by the patient.", 75, 1435, 14, soft);
     text("This tool collects information for a doctor; it does not provide a diagnosis.", 75, 1480, 14, soft);
     const link = document.createElement("a");
-    link.download = "CARETAI-Care-Plan-Ayan-Ahmed.png";
+    link.download = `CARETAI-Care-Plan-${patientName.replace(/[^a-z0-9]+/gi, "-")}.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
     notify("Care Plan image downloaded");
@@ -539,29 +573,29 @@ export default function App() {
       setChatMessages(followupParentId
         ? (consultationLanguage === "বাংলা"
           ? [
-              { author: "CARETAI", text: "ভিজিট #৪-এর পর থেকে আয়ানের কাশি কি ভালো হয়েছে, খারাপ হয়েছে, নাকি একই আছে?" },
-              { author: "Chaiti", text: "কাশি এখন অনেক ভালো এবং রাতে কম হচ্ছে।" },
+              { author: "CARETAI", text: "আগের ভিজিটের পর থেকে কাশি কি ভালো হয়েছে, খারাপ হয়েছে, নাকি একই আছে?" },
+              { author: accountName, text: "কাশি এখন অনেক ভালো এবং রাতে কম হচ্ছে।" },
               { author: "CARETAI", text: "ঘুমের সমস্যা কি আগের চেয়ে কমেছে? নতুন কোনো সমস্যা আছে?" },
-              { author: "Chaiti", text: "ঘুম ভালো হয়েছে, তবে গলায় নতুন একটু অস্বস্তি আছে।" },
+              { author: accountName, text: "ঘুম ভালো হয়েছে, তবে গলায় নতুন একটু অস্বস্তি আছে।" },
             ]
           : [
-              { author: "CARETAI", text: "Since Visit #4, is Ayan's cough better, worse, or about the same?" },
-              { author: "Chaiti", text: "The cough is much better and happens less often at night." },
+              { author: "CARETAI", text: "Since the previous visit, is the cough better, worse, or about the same?" },
+              { author: accountName, text: "The cough is much better and happens less often at night." },
               { author: "CARETAI", text: "Has sleep improved, and is there anything new?" },
-              { author: "Chaiti", text: "Sleep has improved, but there is some new throat discomfort." },
+              { author: accountName, text: "Sleep has improved, but there is some new throat discomfort." },
             ])
         : consultationLanguage === "বাংলা"
         ? [
-            { author: "CARETAI", text: "হ্যালো চৈতি। আয়ানের কী সমস্যা হচ্ছে?" },
-            { author: "Chaiti", text: "কাশি প্রায় পাঁচ দিন ধরে হচ্ছে।" },
+            { author: "CARETAI", text: `হ্যালো ${accountName}। ${patientName}-এর কী সমস্যা হচ্ছে?` },
+            { author: accountName, text: "কাশি প্রায় পাঁচ দিন ধরে হচ্ছে।" },
             { author: "CARETAI", text: "কাশি কখন থেকে হচ্ছে?" },
-            { author: "Chaiti", text: "রাতে বেশি হয়, তাই ঘুমাতে সমস্যা হচ্ছে।" },
+            { author: accountName, text: "রাতে বেশি হয়, তাই ঘুমাতে সমস্যা হচ্ছে।" },
           ]
         : [
-            { author: "CARETAI", text: "Hello Chaiti. What problem is Ayan experiencing?" },
-            { author: "Chaiti", text: "The cough has been present for about five days." },
+            { author: "CARETAI", text: `Hello ${accountName}. What problem are you experiencing?` },
+            { author: accountName, text: "The cough has been present for about five days." },
             { author: "CARETAI", text: "How long has the cough been present?" },
-            { author: "Chaiti", text: "It is worse at night, so Ayan is having difficulty sleeping." },
+            { author: accountName, text: "It is worse at night, so I am having difficulty sleeping." },
           ]);
     }
     setVoiceTranscript(followupParentId
@@ -573,7 +607,7 @@ export default function App() {
         : ["The cough is much better and happens less often at night.", "Sleep has improved, but there is some new throat discomfort."])
       : consultationLanguage === "বাংলা"
         ? ["আমার পাঁচ দিন ধরে কাশি হচ্ছে।", "রাতে কাশি বেশি হয়, তাই ঘুমাতে সমস্যা হচ্ছে।"]
-        : ["The cough has been present for about five days.", "It is worse at night, so Ayan is having difficulty sleeping."]);
+        : ["The cough has been present for about five days.", "It is worse at night, so I am having difficulty sleeping."]);
     const initialVoiceQuestion = followupParentId
       ? (consultationLanguage === "বাংলা" ? "আগের ভিজিটের পর থেকে কাশি কি ভালো হয়েছে, খারাপ হয়েছে, নাকি একই আছে?" : "Since the previous visit, is the cough better, worse, or about the same?")
       : (consultationLanguage === "বাংলা" ? "আপনার কী সমস্যা হচ্ছে?" : "What problem are you experiencing?");
@@ -614,7 +648,7 @@ export default function App() {
           main_concern: text,
           mode,
           language,
-          reporter: getActiveDemoRole() === "caregiver" ? "Caregiver" : "Patient",
+          reporter: user?.role === "caregiver" ? "Caregiver" : "Patient",
         });
         const visitId = started.visit.id;
         activeVisitIdRef.current = visitId;
@@ -806,7 +840,7 @@ export default function App() {
         concern: "Cough improved",
         symptoms: "Less frequent at night",
         denied: "No explicit symptom denials recorded",
-        timeline: "Improved since Visit #4",
+        timeline: "Improved since the previous visit",
         additional: "Sleep improved · New throat discomfort",
         healthHistory: NOT_YET_ASKED,
         medications: NOT_YET_ASKED,
@@ -868,7 +902,7 @@ export default function App() {
       void persistPatientMessage(value, "Chat", consultationLanguage);
       return;
     }
-    setChatMessages((current) => [...current, { author: "Chaiti", text: value }]);
+    setChatMessages((current) => [...current, { author: accountName, text: value }]);
     const response = consultationLanguage === "বাংলা"
       ? "আগের ডাক্তারের নির্দেশনা কি অনুসরণ করা হয়েছিল? কোনো নতুন সমস্যা আছে?"
       : "Were the previous doctor's instructions followed? Is there anything new?";
@@ -897,7 +931,11 @@ export default function App() {
   };
 
   const downloadPatientData = () => {
-    const data = JSON.stringify({ patient: "Ayan Ahmed", caregiver: account, availableVisits: 4 }, null, 2);
+    const data = JSON.stringify({
+      patient: { name: patientName, date_of_birth: patientDateOfBirth ?? null },
+      account,
+      visits: savedVisits,
+    }, null, 2);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
     link.download = "CARETAI-patient-data.json";
@@ -990,11 +1028,7 @@ export default function App() {
       y += 8;
     }
     section("Patient and visit details");
-    if (typeof visit.id === "number") {
-      wrapped("Ayan Ahmed · 8 years old · Child · Simulated demo identity", 80, 1240, 18, soft);
-    } else {
-      wrapped("Patient identity is not attached to this local visit record.", 80, 1240, 18, soft);
-    }
+    wrapped(`${patientName}${patientAgeLabel ? ` · ${patientAgeLabel}` : ""}`, 80, 1240, 18, soft);
     section("Visit information");
     wrapped(`Visit #${visit.id} · ${visit.date} · ${visit.mode} · ${visit.language} · ${visit.status}${visit.duration ? ` · ${visit.duration}` : ""}`, 80, 1240, 18, ink, 600);
     section("Record overview");
@@ -1033,12 +1067,8 @@ export default function App() {
     notify(`Visit #${visit.id} image downloaded`);
   };
 
-  const startFollowup = (visit: VisitRecord) => {
-    if (typeof visit.id !== "number") {
-      notify("Follow-up for saved visits is not available in this local phase.");
-      return;
-    }
-    setFollowupParentId(visit.id);
+  const startFollowup = (visit: ApiVisit | VisitRecord) => {
+    setFollowupParentId(typeof visit.id === "number" ? visit.id : null);
     setConsultationLanguage(visit.language);
     setPreviousContextExpanded(true);
     setReviewConfirmed(false);
@@ -1288,9 +1318,7 @@ export default function App() {
     const selectedVisit = selectedVisitId
       ? detailVisit?.id === selectedVisitId
         ? detailVisit
-        : typeof selectedVisitId === "number" || visitApiAvailable === false
-          ? demoVisits.find((visit) => visit.id === selectedVisitId) ?? null
-          : null
+        : null
       : null;
     const selectedVisitAnswers = selectedVisit ? getPatientReviewInformation(selectedVisit) : null;
     const selectedVisitOriginalAnswers = selectedVisit?.quotes?.length
@@ -1303,7 +1331,7 @@ export default function App() {
     const isVoice = location.pathname === "/patient/visit/voice" || location.pathname === "/patient/follow-up/voice";
     const isReview = location.pathname === "/patient/visit/review" || location.pathname === "/patient/follow-up/review";
     const isSummary = location.pathname === "/patient/visit/summary" || location.pathname === "/patient/follow-up/summary";
-    const previousVisit = followupParentId ? demoVisits.find((visit) => visit.id === followupParentId) ?? null : null;
+    const previousVisit = followupParentId ? detailVisit : null;
     const isBangla = consultationLanguage === "বাংলা";
     const pageTitle = isSummary
       ? (isBangla ? "নিশ্চিত ভিজিট সারাংশ" : "Confirmed Visit Summary")
@@ -1332,14 +1360,36 @@ export default function App() {
     const chiefComplaintFacts = factsFor("chief_complaint");
     const hpiFacts = factsFor("history_of_present_illness").filter((fact) => !fact.clarification_required);
     const clinicalFindingFacts = factsFor("clinical_findings");
-    const positiveFacts = clinicalFindingFacts.filter((fact) => fact.status === "reported" || fact.status === "corrected");
-    const deniedFacts = clinicalFindingFacts.filter((fact) => fact.status === "denied");
-    const uncertainFacts = clinicalFindingFacts.filter((fact) => fact.status === "uncertain" || fact.status === "conflicting");
+    const clinicalAliasConcept = (text: string): string | null => {
+      const normalized = text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      if (/\b(?:stiff neck|neck stiffness)\b/.test(normalized)) return "neck stiffness";
+      if (/\b(?:fever|feverish|high temperature)\b/.test(normalized)) return "fever";
+      if (/\b(?:body aches?|muscle aches?|myalgia)\b/.test(normalized)) return "body aches";
+      if (/\b(?:abdominal pain|stomachache|stomach ache|stomach pain|belly pain)\b/.test(normalized)) return "abdominal pain";
+      return null;
+    };
+    const dedupeFindings = (facts: typeof clinicalFindingFacts) => {
+      const seen = new Set<string>();
+      return facts.filter((fact) => {
+        const concept = clinicalAliasConcept(fact.label) ?? clinicalAliasConcept(fact.value) ?? fact.label.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const key = `${concept}:${fact.status}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    };
+    const positiveFacts = dedupeFindings(clinicalFindingFacts.filter((fact) => fact.status === "reported" || fact.status === "corrected"));
+    const deniedFacts = dedupeFindings(clinicalFindingFacts.filter((fact) => fact.status === "denied"));
+    const uncertainFacts = dedupeFindings(clinicalFindingFacts.filter((fact) => fact.status === "uncertain" || fact.status === "conflicting"));
     const backgroundFacts = factsFor("medical_background").filter((fact) => !fact.clarification_required);
     const historyFacts = backgroundFacts.filter((fact) => /medical history|health history|condition/i.test(fact.label));
     const medicationFacts = backgroundFacts.filter((fact) => /medication|medicine/i.test(fact.label));
+    const medicationGroups = activeVisit?.clinicalFacts?.medications ?? [];
     const allergyFacts = backgroundFacts.filter((fact) => /allerg/i.test(fact.label));
-    const additionalFacts = factsFor("additional_information").filter((fact) => !fact.clarification_required);
+    const additionalFacts = factsFor("additional_information").filter((fact) => !fact.clarification_required && !clinicalFindingFacts.some((finding) => {
+      const concept = clinicalAliasConcept(fact.value) ?? clinicalAliasConcept(fact.label);
+      return concept !== null && (clinicalAliasConcept(finding.label) ?? clinicalAliasConcept(finding.value)) === concept;
+    }));
     const unknownFacts = clinicalFacts.filter((fact) => fact.clarification_required || ["unknown", "not_asked", "unanswered", "declined", "uncertain"].includes(fact.status));
     const safetyConcerns = activeVisit?.clinicalFacts?.potentialSafetyConcerns ?? [];
     const savedDoctorSummary = activeVisit?.summary?.match(/Summary for Doctor Review:\s*([\s\S]*)$/)?.[1]?.trim();
@@ -1349,7 +1399,7 @@ export default function App() {
       `Positive findings: ${positiveFacts.map((fact) => fact.label).join(", ") || "none specifically established"}.`,
       `Relevant medical history: ${historyFacts.map((fact) => `${fact.label}: ${fact.value}`).join("; ") || "not yet obtained"}.`,
       `Previous episodes: ${hpiFacts.filter((fact) => fact.domain === "previous_episodes").map((fact) => fact.value).join("; ") || "not yet established"}.`,
-      `Medication use: ${medicationFacts.map((fact) => `${fact.label}: ${fact.value}`).join("; ") || "not yet obtained"}.`,
+      `Medication use: ${medicationGroups.map((medication) => `${medication.name ?? "Name not established"}; use: ${medication.use}; amount: ${medication.amount ?? "Unknown"}; strength: ${medication.strength}; formulation: ${medication.formulation}; frequency: ${medication.frequency}; response: ${medication.response}`).join("; ") || medicationFacts.map((fact) => `${fact.label}: ${fact.value}`).join("; ") || "not yet obtained"}.`,
       `Known allergies: ${allergyFacts.map((fact) => `${fact.label}: ${fact.value}`).join("; ") || "not yet obtained"}.`,
       `Information not yet known: ${unknownFacts.map((fact) => `${fact.label}: ${fact.value}`).join("; ") || "none recorded"}.`,
       "Original answers remain available below for verification.",
@@ -1358,17 +1408,25 @@ export default function App() {
       ? chatMessages.filter((message) => message.author !== "CARETAI").map((message) => message.text).slice(-3)
       : voiceTranscriptHistory.slice(-3);
 
-    const renderClinicalFact = (fact: NonNullable<ApiVisit["clinicalFacts"]>["facts"][number]) => {
+    const renderClinicalFact = (fact: NonNullable<ApiVisit["clinicalFacts"]>["facts"][number], details?: ReactNode) => {
       const editedValue = clinicalFactCorrections[fact.label];
       const value = editedValue ?? fact.value;
-      const status = editedValue !== undefined || fact.status === "corrected" || fact.corrected
-        ? "Corrected"
-        : fact.status === "conflicting" ? "Uncertain" : fact.status.charAt(0).toUpperCase() + fact.status.slice(1);
+      const status = fact.status === "denied"
+        ? "Denied"
+        : fact.status === "uncertain" || fact.status === "conflicting"
+          ? "Uncertain"
+          : editedValue !== undefined || fact.status === "corrected" || fact.corrected
+            ? "Corrected"
+            : fact.status.charAt(0).toUpperCase() + fact.status.slice(1);
       const statusClass = status.toLowerCase().replace(/\s+/g, "-");
       const isEditing = editingClinicalFact === fact.label;
+      const normalizedLabel = fact.label.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const normalizedValue = value.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const valueRepeatsLabel = normalizedLabel === normalizedValue;
       return <article className="review-dashboard-fact" key={fact.label}>
         <div className="review-dashboard-fact__heading"><span>{fact.label}</span><span className={`answer-status answer-status--${statusClass}`}>{status}</span></div>
-        {isEditing ? <div className="patient-review-editor"><textarea autoFocus rows={2} aria-label={`Edit ${fact.label}`} value={clinicalFactDraftValue} onChange={(event) => setClinicalFactDraftValue(event.target.value)} /><div><button type="button" onClick={() => { const nextValue = clinicalFactDraftValue.trim() || fact.value; setClinicalFactCorrections((current) => ({ ...current, [fact.label]: nextValue })); setEditingClinicalFact(null); setClinicalFactDraftValue(""); setReviewConfirmed(false); }}><Icon name="checkDocument" size={13} /> Save correction</button><button type="button" className="patient-review-cancel" onClick={() => { setEditingClinicalFact(null); setClinicalFactDraftValue(""); }}>Cancel</button></div></div> : <div className="review-dashboard-fact__value"><strong>{value}</strong><button type="button" onClick={() => { setClinicalFactDraftValue(value); setEditingClinicalFact(fact.label); }}><Icon name="edit" size={13} /> Edit</button></div>}
+        {isEditing ? <div className="patient-review-editor"><textarea autoFocus rows={2} aria-label={`Edit ${fact.label}`} value={clinicalFactDraftValue} onChange={(event) => setClinicalFactDraftValue(event.target.value)} /><div><button type="button" onClick={() => { const nextValue = clinicalFactDraftValue.trim() || fact.value; setClinicalFactCorrections((current) => ({ ...current, [fact.label]: nextValue })); setEditingClinicalFact(null); setClinicalFactDraftValue(""); setReviewConfirmed(false); }}><Icon name="checkDocument" size={13} /> Save correction</button><button type="button" className="patient-review-cancel" onClick={() => { setEditingClinicalFact(null); setClinicalFactDraftValue(""); }}>Cancel</button></div></div> : <div className="review-dashboard-fact__value">{!valueRepeatsLabel && <strong>{value}</strong>}<button type="button" onClick={() => { setClinicalFactDraftValue(value); setEditingClinicalFact(fact.label); }}><Icon name="edit" size={13} /> Edit</button></div>}
+        {details}
       </article>;
     };
 
@@ -1390,10 +1448,10 @@ export default function App() {
 
           {activeNav === "Home" && (
             <div className="connected-content">
-              <section className="connected-page-heading"><div><div className="eyebrow">Patient dashboard</div><div className="page-title">Welcome back, Chaiti</div><p>Manage Ayan's visits, follow-up, and latest care information.</p></div><Button onClick={() => navigate("/patient/start-visit")}>Start a New Visit <Icon name="arrow" size={14} /></Button></section>
+              <section className="connected-page-heading"><div><div className="eyebrow">Patient dashboard</div><div className="page-title">Welcome back, {accountName}</div><p>Manage {patientName}'s visits, follow-up, and latest care information.</p></div><Button onClick={() => navigate("/patient/start-visit")}>Start a New Visit <Icon name="arrow" size={14} /></Button></section>
               <section className="dashboard-action-card"><span><Icon name="chat" size={23} /></span><div><div className="section-title">Report new information</div><p>Start a guided consultation to collect information for clinical review.</p></div><Button onClick={() => navigate("/patient/start-visit")}>Start a Visit</Button></section>
               <div className="connected-card-grid">
-                <section className="connected-card"><div className="connected-card__heading"><div><div className="section-title section-title--small">Recent Visits</div><p>Your latest confirmed information</p></div><button type="button" onClick={() => navigate("/patient/visits")}>View all <Icon name="arrow" size={12} /></button></div>{visitApiAvailable === true ? (savedVisits.length ? savedVisits.slice(0, 1).map((visit) => <button className="compact-visit-row" type="button" key={visit.id} onClick={() => navigate(`/patient/visits/${visit.id}`)}><span><Icon name="visits" size={17} /></span><div><strong>Visit #{visit.id}</strong><p>{visit.status} · {visit.date} · {visit.mode}</p></div><Icon name="arrow" size={14} /></button>) : <p>No saved visits yet.</p>) : <button className="compact-visit-row" type="button" onClick={() => navigate("/patient/visits/4")}><span><Icon name="visits" size={17} /></span><div><strong>Demo Visit #4</strong><p>Simulated history · API unavailable</p></div><Icon name="arrow" size={14} /></button>}</section>
+                <section className="connected-card"><div className="connected-card__heading"><div><div className="section-title section-title--small">Recent Visits</div><p>Your latest confirmed information</p></div><button type="button" onClick={() => navigate("/patient/visits")}>View all <Icon name="arrow" size={12} /></button></div>{visitApiAvailable === true ? (savedVisits.length ? savedVisits.slice(0, 1).map((visit) => <button className="compact-visit-row" type="button" key={visit.id} onClick={() => navigate(`/patient/visits/${visit.id}`)}><span><Icon name="visits" size={17} /></span><div><strong>Visit #{visit.id}</strong><p>{visit.status} · {visit.date} · {visit.mode}</p></div><Icon name="arrow" size={14} /></button>) : <p>No saved visits yet.</p>) : <p>{visitApiError || "Loading saved visits…"}</p>}</section>
                 <section className="connected-card"><div className="connected-card__heading"><div><div className="section-title section-title--small">Care Plan</div><p>Updated by your doctor</p></div></div><div className="dashboard-care-summary"><span><Icon name="care" size={19} /></span><div><strong>Recommendations available</strong><p>Last updated September 28, 2026</p></div></div><Button variant="secondary" onClick={() => navigate("/patient/care-plan")}>View Care Plan <Icon name="arrow" size={13} /></Button></section>
               </div>
             </div>
@@ -1437,7 +1495,7 @@ export default function App() {
                       <section className="visit-document-two-column patient-metadata-panel">
                         <section className="visit-document-section">
                           <div className="visit-document-section__heading"><span><Icon name="user" size={16} /></span><div><strong>Patient details</strong><p>Only details stored with this visit</p></div></div>
-                          <dl className="visit-document-details"><div><dt>Patient identity</dt><dd>{detailVisit?.id === selectedVisit.id ? "Not attached to this local record" : "Simulated demo patient"}</dd></div><div><dt>Age / demographics</dt><dd>{detailVisit?.id === selectedVisit.id ? "Not stored" : "Demo data only"}</dd></div><div><dt>Reporter</dt><dd>{detailVisit?.id === selectedVisit.id ? "Role only; no name stored" : "Simulated caregiver"}</dd></div></dl>
+                          <dl className="visit-document-details"><div><dt>Patient identity</dt><dd>{patientName}</dd></div>{patientAgeLabel && <div><dt>Age / demographics</dt><dd>{patientAgeLabel}</dd></div>}<div><dt>Reporter</dt><dd>{user?.role === "caregiver" ? accountName : patientName}</dd></div></dl>
                         </section>
                         <section className="visit-document-section">
                           <div className="visit-document-section__heading"><span><Icon name="visits" size={16} /></span><div><strong>Visit details</strong><p>Record and consultation context</p></div></div>
@@ -1471,7 +1529,7 @@ export default function App() {
               ) : (
                 <>
                   <section className="connected-page-heading"><div><div className="eyebrow">{isSummary && isBangla ? "ভিজিট নিশ্চিত হয়েছে" : "Visit history"}</div><div className="page-title">{isSummary ? pageTitle : "My Visits"}</div><p>{isSummary ? (isBangla ? "এই ভিজিটের নিশ্চিত করা তথ্য পর্যালোচনা করুন।" : "Review the information confirmed for this visit.") : "Review confirmed visits and doctor follow-up activity."}</p></div>{isSummary ? <Button variant="secondary" onClick={() => navigate("/patient/visits")}>{isBangla ? "আমার ভিজিটে ফিরে যান" : "Back to My Visits"}</Button> : <Button onClick={() => navigate("/patient/start-visit")}>Start a New Visit</Button>}</section>
-                  {!isSummary && <div className="visit-patient-line"><div className="avatar avatar--mini">AA</div><span>Viewing visits for <strong>Ayan Ahmed</strong><i />8 years old · Child</span></div>}
+                  {!isSummary && <div className="visit-patient-line"><div className="avatar avatar--mini">{patientInitials}</div><span>Viewing visits for <strong>{patientName}</strong>{patientAgeLabel && <><i />{patientAgeLabel}</>}</span></div>}
                   {isSummary ? (
                     <>
                       <article className="patient-summary-document patient-summary-redesign">
@@ -1481,15 +1539,15 @@ export default function App() {
                           <div className="patient-report-answer-grid">{reviewItems.map((item) => { const answer = confirmedSummaryAnswers[item.key]; const answerStatus = getAnswerStatus(answer); return <article className="patient-report-answer" key={item.key}><div className="patient-report-answer__label"><span>{item.label}</span><span className={`answer-status answer-status--${answerStatus.toLowerCase().replace(/\s+/g, "-")}`}>{answerStatus}</span></div><strong>{answer}</strong></article>; })}</div>
                           <details className="patient-original-answers"><summary><Icon name="chat" size={15} /> View original answers</summary><div className="patient-original-answers__content">{activeVisit?.quotes?.length ? activeVisit.quotes.map((quote, index) => <blockquote key={`${quote}-${index}`}>“{quote}”</blockquote>) : activeVisit?.reportedInformation?.length ? activeVisit.reportedInformation.map((answer, index) => <blockquote key={`${answer}-${index}`}>{answer}</blockquote>) : chatMessages.filter((message) => message.author !== "CARETAI").length ? chatMessages.filter((message) => message.author !== "CARETAI").map((message, index) => <blockquote key={`${message.text}-${index}`}>{message.text}</blockquote>) : voiceTranscriptHistory.length ? voiceTranscriptHistory.map((answer, index) => <blockquote key={`${answer}-${index}`}>{answer}</blockquote>) : <p>Original answer text is not available for this visit.</p>}</div></details>
                         </section>
-                        <section className="patient-review-metadata patient-summary-metadata"><div className="patient-review-metadata__heading"><span><Icon name="visits" size={16} /></span><div><strong>Patient &amp; visit details</strong><p>Context for this confirmed record</p></div></div><div className="patient-review-metadata__grid"><div><span>Patient identity</span><strong>{activeVisit ? "Not attached to this local record" : "Not provided"}</strong></div><div><span>Visit reference</span><strong>{activeVisit ? `#${activeVisit.id}` : "Local session"}</strong></div><div><span>Visit date</span><strong>{activeVisit?.date ?? "Date not available"}</strong></div><div><span>Consultation</span><strong>{activeVisit?.mode ?? consultationMode}{isFollowup ? " · Follow-up" : ""}</strong></div><div><span>Language</span><strong>{activeVisit?.language ?? (savedVisitLanguage === "bn" ? "বাংলা" : "English")}</strong></div><div><span>Doctor review</span><strong>{activeVisit?.review.status ?? "Awaiting review"}</strong></div>{isFollowup && <div><span>Visit relationship</span><strong>Follow-up of Visit #{followupRelationship?.follow_up_of ?? followupParentId ?? "previous"}</strong></div>}</div></section>
+                        <section className="patient-review-metadata patient-summary-metadata"><div className="patient-review-metadata__heading"><span><Icon name="visits" size={16} /></span><div><strong>Patient &amp; visit details</strong><p>Context for this confirmed record</p></div></div><div className="patient-review-metadata__grid"><div><span>Patient identity</span><strong>{patientName}{patientAgeLabel ? ` · ${patientAgeLabel}` : ""}</strong></div><div><span>Visit reference</span><strong>{activeVisit ? `#${activeVisit.id}` : "Local session"}</strong></div><div><span>Visit date</span><strong>{activeVisit?.date ?? "Date not available"}</strong></div><div><span>Consultation</span><strong>{activeVisit?.mode ?? consultationMode}{isFollowup ? " · Follow-up" : ""}</strong></div><div><span>Language</span><strong>{activeVisit?.language ?? (savedVisitLanguage === "bn" ? "বাংলা" : "English")}</strong></div><div><span>Doctor review</span><strong>{activeVisit?.review.status ?? "Awaiting review"}</strong></div>{isFollowup && <div><span>Visit relationship</span><strong>Follow-up of Visit #{followupRelationship?.follow_up_of ?? followupParentId ?? "previous"}</strong></div>}</div></section>
                       </article>
-                      {isFollowup && <section className="followup-summary-relationship"><div><span>Previous Visit</span><strong>Visit #{followupRelationship?.follow_up_of ?? followupParentId ?? 4}</strong><p>Cough mostly at night · Difficulty sleeping</p></div><Icon name="arrow" size={18} /><div><span>Current Visit</span><strong>Visit #5 · Follow-up</strong><p>{reviewInformation.concern} · {reviewInformation.additional}</p></div><button type="button" onClick={() => viewPreviousVisit(followupRelationship?.follow_up_of ?? followupParentId ?? 4)}>Compare with Previous Visit <Icon name="arrow" size={12} /></button></section>}
-                      {isFollowup && <section className="patient-timeline-card"><div className="section-title section-title--small">Patient Timeline</div><div>{[1, 2, 3, 4, 5].map((visit) => <span className={visit === 5 ? "current" : ""} key={visit}>Visit #{visit}{visit === 5 && <small>Follow-up</small>}</span>)}</div></section>}
+                      {isFollowup && followupParentId && <section className="followup-summary-relationship"><div><span>Previous Visit</span><strong>Visit #{followupParentId}</strong><p>Historical context remains with the previous visit.</p></div><Icon name="arrow" size={18} /><div><span>Current Visit</span><strong>{activeVisit ? `Visit #${activeVisit.id}` : "New visit"}</strong><p>{reviewInformation.concern} · {reviewInformation.additional}</p></div><button type="button" onClick={() => viewPreviousVisit(followupParentId)}>Compare with Previous Visit <Icon name="arrow" size={12} /></button></section>}
+                      {isFollowup && followupParentId && <section className="patient-timeline-card"><div className="section-title section-title--small">Patient Timeline</div><div>{savedVisits.map((visit) => <span className={visit.id === String(followupParentId) ? "current" : ""} key={visit.id}>{visit.date}</span>)}</div></section>}
                     </>
                   ) : (
                     <section className="connected-card visit-history-card">
-                      {visitSaved && followupParentId && <button className="history-navigation-row" type="button" onClick={() => navigate("/patient/follow-up/summary")}><span><Icon name="visits" size={18} /></span><div><strong>Simulated follow-up visit</strong><p>Not connected to local persistence</p></div><span className="badge badge--complete">Simulated</span><Icon name="arrow" size={14} /></button>}
-                      {visitApiAvailable === true ? (savedVisits.length ? savedVisits.map((visit) => <button className="history-navigation-row" type="button" key={visit.id} onClick={() => navigate(`/patient/visits/${visit.id}`)}><span><Icon name="visits" size={18} /></span><div><strong>Visit #{visit.id}</strong><p>{visit.date} · {visit.mode} · {visit.language}</p></div><span className="badge badge--complete">{visit.status}</span><Icon name="arrow" size={14} /></button>) : <p>No visits have been saved to the local API yet.</p>) : <>{visitApiError && <p>{visitApiError} Showing simulated history only.</p>}{demoVisits.map((visit) => <button className="history-navigation-row" type="button" key={visit.id} onClick={() => navigate(`/patient/visits/${visit.id}`)}><span><Icon name="visits" size={18} /></span><div><strong>Demo Visit #{visit.id}</strong><p>{visit.date} · {visit.mode} · {visit.language}</p></div><span className="badge badge--complete">Simulated · {visit.status}</span><Icon name="arrow" size={14} /></button>)}</>}
+                      
+                      {visitApiAvailable === true ? (savedVisits.length ? savedVisits.map((visit) => <button className="history-navigation-row" type="button" key={visit.id} onClick={() => navigate(`/patient/visits/${visit.id}`)}><span><Icon name="visits" size={18} /></span><div><strong>Visit #{visit.id}</strong><p>{visit.date} · {visit.mode} · {visit.language}</p></div><span className="badge badge--complete">{visit.status}</span><Icon name="arrow" size={14} /></button>) : <p>No visits have been saved to the local API yet.</p>) : <p>{visitApiError || "Loading saved visits…"}</p>}
                     </section>
                   )}
                 </>
@@ -1500,12 +1558,12 @@ export default function App() {
           {activeNav === "Start a Visit" && (
             <div className="connected-content">
               {!isReview && <>
-                <section className="connected-page-heading"><div><div className="eyebrow">{isBangla && (isChat || isVoice) ? "নির্দেশিত পরামর্শ" : isFollowup ? "Recommended follow-up" : "Guided consultation"}</div><div className="page-title">{pageTitle}</div><p>{isChat || isVoice ? (isBangla ? "ডাক্তারের পর্যালোচনার জন্য রোগীর জানানো তথ্য শেয়ার করুন।" : "Share patient-reported information for a doctor's review.") : isFollowup ? "Continue with the recommended follow-up for Visit #4." : "Choose how you would like to provide information for this visit."}</p></div></section>
-                <div className="consultation-patient-context"><div className="avatar avatar--patient">AA</div><div><span>{isBangla && (isChat || isVoice) ? "নির্বাচিত রোগী" : "Selected patient"}</span><strong>{isBangla && (isChat || isVoice) ? "আয়ান আহমেদ" : "Ayan Ahmed"}</strong><p>{isBangla && (isChat || isVoice) ? "৮ বছর · শিশু" : "8 years old · Child"}</p></div>{(isChat || isVoice) && <span className="consultation-status"><i /> {isBangla ? "চলমান" : "In Progress"}</span>}</div>
+                <section className="connected-page-heading"><div><div className="eyebrow">{isBangla && (isChat || isVoice) ? "নির্দেশিত পরামর্শ" : isFollowup ? "Recommended follow-up" : "Guided consultation"}</div><div className="page-title">{pageTitle}</div><p>{isChat || isVoice ? (isBangla ? "ডাক্তারের পর্যালোচনার জন্য রোগীর জানানো তথ্য শেয়ার করুন।" : "Share patient-reported information for a doctor's review.") : isFollowup ? "Continue with the recommended follow-up from your recent visit." : "Choose how you would like to provide information for this visit."}</p></div></section>
+                <div className="consultation-patient-context"><div className="avatar avatar--patient">{patientInitials}</div><div><span>{isBangla && (isChat || isVoice) ? "নির্বাচিত রোগী" : "Selected patient"}</span><strong>{patientName}</strong>{patientAgeLabel && <p>{patientAgeLabel}</p>}</div>{(isChat || isVoice) && <span className="consultation-status"><i /> {isBangla ? "চলমান" : "In Progress"}</span>}</div>
               </>}
               {isFollowupLanding && previousVisit && (
                 <section className="followup-context-hero">
-                  <div className="followup-context-hero__top"><span><Icon name="care" size={21} /></span><div><div className="eyebrow">Follow-up for Ayan Ahmed</div><div className="section-title">Let's see how things are now.</div><p>CARETAI remembers the previous visit as historical context. Please report what is happening today.</p></div></div>
+                  <div className="followup-context-hero__top"><span><Icon name="care" size={21} /></span><div><div className="eyebrow">Follow-up for {patientName}</div><div className="section-title">Let's see how things are now.</div><p>CARETAI remembers the previous visit as historical context. Please report what is happening today.</p></div></div>
                   <div className="followup-context-grid">
                     <div><span>Previous Visit</span><strong>Visit #{previousVisit.id}</strong><p>{previousVisit.date}</p></div>
                     <div><span>Previously reported</span><strong>{previousVisit.mainConcern} · {previousVisit.onset}</strong><p>{previousVisit.pattern} · {previousVisit.reportedInformation.find((item) => item.includes("sleep"))}</p></div>
@@ -1564,39 +1622,43 @@ export default function App() {
                     {clinicalFacts.length ? <>
                       <section className="review-dashboard__chief" aria-label="Main concern">
                         <div><span>Main Concern</span><p>The main concern you shared</p></div>
-                        {chiefComplaintFacts.map(renderClinicalFact)}
+                        {chiefComplaintFacts.map((fact) => renderClinicalFact(fact))}
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="hpi-title">
-                        <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">History of present illness</span><h3 id="hpi-title">What happened and when</h3></div><span>{hpiFacts.length} {hpiFacts.length === 1 ? "detail" : "details"}</span></div>
-                        {hpiFacts.length ? <div className="review-dashboard__grid">{hpiFacts.map(renderClinicalFact)}</div> : <p className="review-dashboard__empty">No related details have been established yet.</p>}
+                        <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">History of present illness</span><h3 id="hpi-title">What happened and when</h3></div></div>
+                        {hpiFacts.length ? <div className="review-dashboard__grid">{hpiFacts.map((fact) => renderClinicalFact(fact))}</div> : <p className="review-dashboard__empty">No related details have been established yet.</p>}
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="findings-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Clinical findings</span><h3 id="findings-title">Symptoms you mentioned</h3></div></div>
                         <div className="review-dashboard__finding-grid">
-                          <div className="review-dashboard__finding-group"><strong>Positive Findings</strong><div className="review-dashboard__chips">{positiveFacts.length ? positiveFacts.map(renderClinicalFact) : <span className="review-dashboard__empty-chip">No positive symptoms extracted</span>}</div></div>
-                          <div className="review-dashboard__finding-group"><strong>Relevant Negative Findings</strong><div className="review-dashboard__chips">{deniedFacts.length ? deniedFacts.map(renderClinicalFact) : <span className="review-dashboard__empty-chip">No explicit denials recorded</span>}</div></div>
-                          <div className="review-dashboard__finding-group"><strong>Uncertain findings</strong><div className="review-dashboard__chips">{uncertainFacts.length ? uncertainFacts.map(renderClinicalFact) : <span className="review-dashboard__empty-chip">No uncertain findings recorded</span>}</div></div>
+                          <div className="review-dashboard__finding-group"><strong>Positive Findings</strong><div className="review-dashboard__chips">{positiveFacts.length ? positiveFacts.map((fact) => renderClinicalFact(fact)) : <span className="review-dashboard__empty-chip">No positive symptoms extracted</span>}</div></div>
+                          <div className="review-dashboard__finding-group"><strong>Relevant Negative Findings</strong><div className="review-dashboard__chips">{deniedFacts.length ? deniedFacts.map((fact) => renderClinicalFact(fact)) : <span className="review-dashboard__empty-chip">No explicit denials recorded</span>}</div></div>
+                          <div className="review-dashboard__finding-group"><strong>Uncertain findings</strong><div className="review-dashboard__chips">{uncertainFacts.length ? uncertainFacts.map((fact) => renderClinicalFact(fact)) : <span className="review-dashboard__empty-chip">No uncertain findings recorded</span>}</div></div>
                         </div>
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="medical-history-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Relevant Medical History</span><h3 id="medical-history-title">Health history</h3></div></div>
-                        {historyFacts.length ? <div className="review-dashboard__grid">{historyFacts.map(renderClinicalFact)}</div> : <p className="review-dashboard__empty">Not yet obtained.</p>}
+                        {historyFacts.length ? <div className="review-dashboard__grid">{historyFacts.map((fact) => renderClinicalFact(fact))}</div> : <p className="review-dashboard__empty">Not yet obtained.</p>}
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="medications-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Current Medications</span><h3 id="medications-title">Regular and recent medication use</h3></div></div>
-                        {medicationFacts.length ? <div className="review-dashboard__grid">{medicationFacts.map(renderClinicalFact)}</div> : <p className="review-dashboard__empty">Not yet obtained.</p>}
+                        {medicationGroups.length ? <div className="review-dashboard__grid">{medicationGroups.map((medication, index) => {
+                          const nameLabel = index === 0 ? "Medication name" : `Medication ${index + 1} name`;
+                          const nameFact = { label: nameLabel, value: medication.name ?? "Name not established", status: medication.corrected ? "corrected" : medication.status, category: "medical_background", domain: "medication_name", source_message_ids: medication.source_message_ids, corrected: medication.corrected } as NonNullable<ApiVisit["clinicalFacts"]>["facts"][number];
+                          return renderClinicalFact(nameFact, <dl className="visit-document-details"><div><dt>Use</dt><dd>{medication.use || "Unknown"}</dd></div><div><dt>Amount</dt><dd>{medication.amount ?? "Unknown"}</dd></div><div><dt>Strength</dt><dd>{medication.strength || "Unknown"}</dd></div><div><dt>Formulation</dt><dd>{medication.formulation || "Unknown"}</dd></div><div><dt>Frequency</dt><dd>{medication.frequency || "Unknown"}</dd></div><div><dt>Response</dt><dd>{medication.response || "Unknown"}</dd></div></dl>);
+                        })}</div> : medicationFacts.length ? <div className="review-dashboard__grid">{medicationFacts.map((fact) => renderClinicalFact(fact))}</div> : <p className="review-dashboard__empty">Not yet obtained.</p>}
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="allergies-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Known Allergies</span><h3 id="allergies-title">Allergies and sensitivities</h3></div></div>
-                        {allergyFacts.length ? <div className="review-dashboard__grid">{allergyFacts.map(renderClinicalFact)}</div> : <p className="review-dashboard__empty">Not yet obtained.</p>}
+                        {allergyFacts.length ? <div className="review-dashboard__grid">{allergyFacts.map((fact) => renderClinicalFact(fact))}</div> : <p className="review-dashboard__empty">Not yet obtained.</p>}
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="additional-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Additional information</span><h3 id="additional-title">Other details</h3></div></div>
-                        {additionalFacts.length ? <div className="review-dashboard__grid">{additionalFacts.map(renderClinicalFact)}</div> : <p className="review-dashboard__empty">No additional facts were extracted.</p>}
+                        {additionalFacts.length ? <div className="review-dashboard__grid">{additionalFacts.map((fact) => renderClinicalFact(fact))}</div> : <p className="review-dashboard__empty">No additional facts were extracted.</p>}
                       </section>
                       <section className="review-dashboard__section review-dashboard__unknown" aria-labelledby="unknown-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Information Not Yet Known</span><h3 id="unknown-title">Details for the doctor to clarify</h3></div><span className="answer-status answer-status--unknown">Not negative findings</span></div>
-                        {unknownFacts.length ? <div className="review-dashboard__grid">{unknownFacts.map(renderClinicalFact)}</div> : <p className="review-dashboard__empty">No other unassessed details are listed.</p>}
+                        {unknownFacts.length ? <div className="review-dashboard__grid">{unknownFacts.map((fact) => renderClinicalFact(fact))}</div> : <p className="review-dashboard__empty">No other unassessed details are listed.</p>}
                       </section>
                       <section className="review-dashboard__section" aria-labelledby="safety-concerns-title">
                         <div className="review-dashboard__section-heading"><div><span className="review-dashboard__kicker">Potential Safety Concerns</span><h3 id="safety-concerns-title">Safety screen</h3></div></div>
@@ -1612,7 +1674,7 @@ export default function App() {
 
                   <aside className="patient-review-metadata">
                     <div className="patient-review-metadata__heading"><span><Icon name="visits" size={16} /></span><div><strong>Patient &amp; visit details</strong><p>Context for this report</p></div></div>
-                    <div className="patient-review-metadata__grid"><div><span>Patient identity</span><strong>{activeVisit ? "Not attached to this local record" : "Not provided"}</strong></div><div><span>Visit</span><strong>{activeVisit ? `#${activeVisit.id}` : isFollowup ? "Follow-up draft" : "New visit draft"}</strong></div><div><span>Consultation</span><strong>{activeVisit?.mode ?? consultationMode}</strong></div><div><span>Language</span><strong>{activeVisit?.language ?? consultationLanguage}</strong></div><div><span>Visit status</span><strong>{activeVisit?.status ?? "In review"}</strong></div></div>
+                    <div className="patient-review-metadata__grid"><div><span>Patient identity</span><strong>{patientName}{patientAgeLabel ? ` · ${patientAgeLabel}` : ""}</strong></div><div><span>Visit</span><strong>{activeVisit ? `#${activeVisit.id}` : isFollowup ? "Follow-up draft" : "New visit draft"}</strong></div><div><span>Consultation</span><strong>{activeVisit?.mode ?? consultationMode}</strong></div><div><span>Language</span><strong>{activeVisit?.language ?? consultationLanguage}</strong></div><div><span>Visit status</span><strong>{activeVisit?.status ?? "In review"}</strong></div></div>
                   </aside>
 
                   <section className="review-confirmation-card">
@@ -1635,13 +1697,13 @@ export default function App() {
                   <div className="connected-card voice-call-panel">
                     <div className="consultation-toolbar"><div><strong>{isBangla ? "বাংলা · Voice Consultation" : "English · Voice Consultation"}</strong><span>{voiceCallActive ? (isBangla ? "শোনা হচ্ছে" : "Listening now") : (isBangla ? "মাইক্রোফোনের অনুমতি প্রয়োজন" : "Microphone access required")}</span></div><div className="consultation-language">{(["English", "বাংলা"] as const).map((language) => <button className={consultationLanguage === language ? "active" : ""} type="button" key={language} onClick={() => changeConsultationLanguage(language)}>{language}</button>)}</div></div>
                     <div className={`voice-orb ${voiceCallActive ? "voice-orb--active" : ""}`}><Icon name="mic" size={28} /></div>
-                    <strong className="voice-call-status">{voiceCallActive ? (isBangla ? "চৈতির কথা শোনা হচ্ছে…" : "Listening to Chaiti…") : voicePermission === "denied" ? (isBangla ? "মাইক্রোফোনের অনুমতি পাওয়া যায়নি" : "Microphone permission was not granted") : (isBangla ? "শুরু করার জন্য প্রস্তুত" : "Ready to begin")}</strong>
+                    <strong className="voice-call-status">{voiceCallActive ? (isBangla ? "চলমান কথোপকথন শোনা হচ্ছে…" : `Listening to ${accountName}…`) : voicePermission === "denied" ? (isBangla ? "মাইক্রোফোনের অনুমতি পাওয়া যায়নি" : "Microphone permission was not granted") : (isBangla ? "শুরু করার জন্য প্রস্তুত" : "Ready to begin")}</strong>
                     <p className="voice-current-question">“{voiceResponse}”</p>
                     <p>{voicePermission === "denied" ? (isBangla ? "ব্রাউজার সেটিংসে মাইক্রোফোনের অনুমতি দিন, তারপর আবার চেষ্টা করুন।" : "Allow microphone access in your browser settings, then try again.") : (isBangla ? "CARETAI আপনার জানানো তথ্য ডাক্তারের পর্যালোচনার জন্য সংগঠিত করবে।" : "CARETAI will organize the information you report for clinical review.")}</p>
                     <div className="voice-call-controls">{!voiceCallActive ? <Button onClick={requestMicrophone} disabled={voicePermission === "requesting"}><Icon name="mic" size={15} /> {voicePermission === "requesting" ? (isBangla ? "মাইক্রোফোন চাওয়া হচ্ছে…" : "Requesting Microphone…") : voicePermission === "denied" ? (isBangla ? "আবার চেষ্টা করুন" : "Try Microphone Again") : (isBangla ? "ভয়েস চ্যাট শুরু করুন" : "Start Voice Chat")}</Button> : <button className="end-call-button" type="button" onClick={stopVoiceCall}>{isBangla ? "কল শেষ করুন" : "End Call"}</button>}<Button variant="secondary" disabled={reviewTransitioning} onClick={finishConsultation}>{reviewTransitioning ? "Preparing review…" : isBangla ? "পরামর্শ শেষ করুন" : "Finish Consultation"}</Button></div>
                   </div>
                   <div className="voice-information-column">
-                    <section className="connected-card live-transcript-card"><div className="section-title section-title--small">{isBangla ? "লাইভ ট্রান্সক্রিপ্ট" : "Live Transcript"}</div><p><strong>{isBangla ? "চৈতি" : "Chaiti"}:</strong> {voiceTranscript}</p><div className="voice-response-block"><span>{isBangla ? "CARETAI-এর উত্তর" : "CARETAI response"}</span><p>{voiceResponse}</p></div></section>
+                    <section className="connected-card live-transcript-card"><div className="section-title section-title--small">{isBangla ? "লাইভ ট্রান্সক্রিপ্ট" : "Live Transcript"}</div><p><strong>{accountName}:</strong> {voiceTranscript}</p><div className="voice-response-block"><span>{isBangla ? "CARETAI-এর উত্তর" : "CARETAI response"}</span><p>{voiceResponse}</p></div></section>
                     <section className="connected-card voice-extracted-card"><div className="section-title section-title--small">{isFollowup ? (isBangla ? "আজ জানানো হয়েছে" : "Reported Today") : isBangla ? "বর্তমান সংগৃহীত তথ্য" : "Current Reported Information"}</div><div><span>{isBangla ? "সমস্যা" : "Concern"}</span><strong>{isFollowup ? (isBangla ? "কাশি আগের চেয়ে ভালো" : "Cough improved") : activeVisit?.mainConcern || "Waiting for first response"}</strong></div><div><span>{isBangla ? "সময়কাল / ধরণ" : "Timeline / Pattern"}</span><strong>{isFollowup ? (isBangla ? "রাতে কম · ঘুম ভালো" : "Less frequent at night · Sleep improved") : [activeVisit?.onset, activeVisit?.pattern].filter(Boolean).join(" · ") || "Not reported yet"}</strong></div><div className="consultation-progress"><span>Visit progress</span><div><i style={{ width: `${conversationProgress.workflow_percent}%` }} /></div><strong>{conversationProgress.status === "completed" ? "Ready for your review" : conversationProgress.status === "incomplete" ? "Some details remain unknown or unanswered" : "Gathering the details you share"}</strong><small>{conversationProgress.status === "escalated" ? "Stopped for safety; follow the urgent guidance shown." : conversationProgress.status === "incomplete" ? "Some answers could not be established; they are marked for review." : conversationProgress.status === "completed" ? "Your answers are ready for review." : "A few relevant questions may help prepare your draft."}</small></div></section>
                   </div>
                 </section>
@@ -1657,8 +1719,8 @@ export default function App() {
 
           {activeNav === "Patient Profile" && (
             <div className="connected-content">
-              <section className="connected-page-heading"><div><div className="eyebrow">Patient information</div><div className="page-title">Patient Profile</div><p>View the information used to support Ayan's consultations.</p></div></section>
-              <section className="connected-card profile-navigation-card"><div className="profile-navigation-identity"><div className="avatar avatar--patient">AA</div><div><strong>Ayan Ahmed</strong><p>8 years old · Child</p></div></div><div className="profile-navigation-grid"><div><span>Date of birth</span><strong>May 14, 2018</strong></div><div><span>Caregiver</span><strong>Chaiti</strong></div><div><span>Relationship</span><strong>Parent / Caregiver</strong></div><div><span>Contact</span><strong>chaiti@example.com</strong></div></div></section>
+              <section className="connected-page-heading"><div><div className="eyebrow">Patient information</div><div className="page-title">Patient Profile</div><p>View the information used to support {patientName}'s consultations.</p></div></section>
+              <section className="connected-card profile-navigation-card"><div className="profile-navigation-identity"><div className="avatar avatar--patient">{patientInitials}</div><div><strong>{patientName}</strong>{patientAgeLabel && <p>{patientAgeLabel}</p>}</div></div><div className="profile-navigation-grid"><div><span>Date of birth</span><strong>{patientDateOfBirthLabel}</strong></div><div><span>Caregiver</span><strong>{user?.role === "caregiver" ? accountName : "Not recorded"}</strong></div><div><span>Relationship</span><strong>{user?.role === "caregiver" ? user.caregiver_relationship || "Not provided" : "Not provided"}</strong></div><div><span>Contact</span><strong>{user?.email || "Not provided"}</strong></div></div></section>
             </div>
           )}
 
@@ -1686,7 +1748,7 @@ export default function App() {
         <section className="care-plan-header care-plan-page-heading app-only"><div><div className="eyebrow">Doctor recommendations</div><div className="page-title">Care Plan</div><p>View your current recommendations and instructions from your doctor.</p></div></section>
 
         <section className="care-plan-context app-only">
-          <div className="care-plan-patient"><div className="avatar avatar--patient">AA</div><div><span>Current patient</span><strong>Ayan Ahmed</strong><p>8 years old <i /> Child</p></div></div>
+          <div className="care-plan-patient"><div className="avatar avatar--patient">{patientInitials}</div><div><span>Current patient</span><strong>{patientName}</strong>{patientAgeLabel && <p>{patientAgeLabel}</p>}</div></div>
           <div className="care-plan-update"><span className="recent-badge">Updated recently</span><div><span>Last updated</span><strong>September 28, 2026</strong></div><div><span>Updated by</span><strong>Doctor</strong></div></div>
           <div className="download-control">
             <Button variant="secondary" onClick={() => setDownloadOpen(!downloadOpen)}><Icon name="download" size={15} /> Download Care Plan <Icon name="chevron" size={14} /></Button>
@@ -1700,7 +1762,7 @@ export default function App() {
         </section>
 
         <div className="care-plan-document" id="care-plan-document">
-          <header className="care-document-header print-only-header"><div className="document-brand"><span><Icon name="brand" size={24} /></span><div><strong>CARETAI</strong><small>Patient Care Plan</small></div></div><div><strong>Ayan Ahmed</strong><small>Updated September 28, 2026</small></div></header>
+          <header className="care-document-header print-only-header"><div className="document-brand"><span><Icon name="brand" size={24} /></span><div><strong>CARETAI</strong><small>Patient Care Plan</small></div></div><div><strong>{patientName}</strong><small>Updated September 28, 2026</small></div></header>
 
           <div className="care-plan-grid">
             <section className="care-section medication-section">
@@ -1738,7 +1800,7 @@ export default function App() {
 
           <div className="care-plan-bottom-grid">
             <section className="doctor-instruction-card"><div className="doctor-instruction-card__icon"><Icon name="care" size={20} /></div><div><div className="document-kicker">Doctor's Instructions</div><blockquote>“Continue following the recommended routine and monitor the reported symptoms. Bring any relevant test reports to the follow-up.”</blockquote><span>Added by Doctor · September 28, 2026</span></div></section>
-            <section className="followup-plan-card"><div><div className="document-kicker">Follow-up</div><span>Recommended follow-up</span><strong>October 5, 2026</strong><p>Return for follow-up or start a new visit if further information needs to be reported.</p></div><Button onClick={() => startFollowup(demoVisits[0])}>Start a Follow-up Visit <Icon name="arrow" size={14} /></Button></section>
+            <section className="followup-plan-card"><div><div className="document-kicker">Follow-up</div><span>Recommended follow-up</span><strong>October 5, 2026</strong><p>Return for follow-up or start a new visit if further information needs to be reported.</p></div><Button onClick={() => navigate("/patient/start-visit")}>Start a New Visit <Icon name="arrow" size={14} /></Button></section>
           </div>
 
           <footer className="care-plan-footer"><span><Icon name="shield" size={13} /> Recommendations shown here were provided by a doctor and cannot be edited by the patient.</span><span>This tool collects information for a doctor; it does not provide a diagnosis.</span></footer>

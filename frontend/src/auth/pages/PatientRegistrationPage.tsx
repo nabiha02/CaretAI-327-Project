@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router";
-import { beginDemoRegistration } from "../services/demoAuth";
+import { useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router";
+import { registerAccount } from "../../app/api";
+import { useAuth } from "../AuthContext";
 import { CaretaiBrand } from "../components/CaretaiBrand";
 import "../styles/patient-registration.css";
 
@@ -119,23 +120,20 @@ function Field({
 }
 
 export default function PatientRegistrationPage() {
+  const navigate = useNavigate();
+  const { setUser } = useAuth();
   const [role, setRole] = useState<AccountRole>("patient");
   const [values, setValues] = useState<FormValues>(initialValues);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [submittedEmail, setSubmittedEmail] = useState("");
-  const submitTimer = useRef<number | null>(null);
-
-  useEffect(() => () => {
-    if (submitTimer.current) window.clearTimeout(submitTimer.current);
-  }, []);
+  const [registrationError, setRegistrationError] = useState("");
 
   const updateValue = (name: FieldName, value: string | boolean) => {
     setValues((current) => ({ ...current, [name]: value }));
     if (errors[name]) setErrors((current) => ({ ...current, [name]: undefined }));
-    setSubmittedEmail("");
+    setRegistrationError("");
   };
 
   const handleInput = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -178,24 +176,34 @@ export default function PatientRegistrationPage() {
     return Object.keys(nextErrors).length === 0;
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isLoading || !validate()) return;
     setIsLoading(true);
-    submitTimer.current = window.setTimeout(() => {
-      beginDemoRegistration({
-        name: values.fullName,
-        email: values.email,
+    setRegistrationError("");
+    try {
+      const user = await registerAccount({
+        full_name: values.fullName.trim(),
+        email: values.email.trim(),
+        password: values.password,
         role,
+        date_of_birth: values.dateOfBirth || null,
+        patient_name: role === "caregiver" ? values.patientName.trim() || null : null,
+        patient_date_of_birth: role === "caregiver" ? values.patientDateOfBirth || null : null,
+        caregiver_relationship: role === "caregiver" ? values.relationship || null : null,
       });
+      setUser(user);
+      navigate("/patient/dashboard", { replace: true });
+    } catch (error) {
+      setRegistrationError(error instanceof Error ? error.message : "Could not create your account. Please try again.");
+    } finally {
       setIsLoading(false);
-      setSubmittedEmail(values.email.trim());
-    }, 900);
+    }
   };
 
   const chooseRole = (nextRole: AccountRole) => {
     setRole(nextRole);
-    setSubmittedEmail("");
+    setRegistrationError("");
     if (nextRole === "patient") {
       setErrors((current) => ({
         ...current,
@@ -357,26 +365,12 @@ export default function PatientRegistrationPage() {
               <small id="register-acceptedTerms-error" aria-live="polite">{errors.acceptedTerms}</small>
             </label>
 
-            {submittedEmail && (
-              <div className="patient-register-success" role="status">
-                <span><CheckIcon /></span>
-                <div>
-                  <small>DEMO SUCCESS</small>
-                  <h3>Your registration details are ready.</h3>
-                  <p>No account has been created. Email verification will be enabled when authentication is connected.</p>
-                  <Link to={`/auth/verify-email?role=${role}`} state={{ email: submittedEmail, accountType: role }}>Continue to verification preview <ArrowIcon /></Link>
-                </div>
-              </div>
-            )}
+            {registrationError && <p className="patient-register-field__error" role="alert">{registrationError}</p>}
 
-            <button className="patient-register-submit" type="submit" disabled={isLoading || Boolean(submittedEmail)}>
-              {isLoading
-                ? <><span className="patient-register-spinner" /> Preparing demo…</>
-                : submittedEmail
-                  ? <><CheckIcon /> Demo ready</>
-                  : <>Create Account <ArrowIcon /></>}
+            <button className="patient-register-submit" type="submit" disabled={isLoading}>
+              {isLoading ? <><span className="patient-register-spinner" /> Creating account…</> : <>Create Account <ArrowIcon /></>}
             </button>
-            <p className="patient-register-form-note">Frontend prototype only. Your details are not sent to an authentication service.</p>
+            <p className="patient-register-form-note">Your account name, email, and password are saved securely. Passwords are never stored in plain text.</p>
           </form>
         </div>
       </section>

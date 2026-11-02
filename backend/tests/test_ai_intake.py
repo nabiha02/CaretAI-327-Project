@@ -28,6 +28,13 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         os.environ["CARETAI_AI_ENABLED"] = "false"
         os.environ["CRAFTX_API_KEY"] = "test-only-key"
         self.client = TestClient(app)
+        registered = self.client.post(
+            "/auth/register",
+            json={"full_name": "Test Patient", "email": "ai-intake@example.test", "password": "TestPass123", "role": "patient"},
+        )
+        if registered.status_code != 201:
+            self.client.close()
+            raise AssertionError(registered.text)
 
     def tearDown(self):
         self.client.close()
@@ -59,12 +66,14 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "fever_temperature": "I measured 38 C yesterday.",
             "fever_associated": "I have mild headache and chills.",
             "fever_neurologic_warning": "No neck stiffness, confusion, unusual drowsiness, or new breathing problem.",
+            "fever_neurologic_clarification": "No confusion, stiff neck, unusual difficulty staying awake, or breathing problems.",
             "fever_previous": "No, I have not had a similar fever before.",
             "fever_pattern": "It comes and goes and is improving.",
-            "fever_hydration": "I can drink and urinate as usual; it has little effect on activities.",
+            "fever_hydration": "I can drink fluids and urinate as usual.",
+            "fever_impact": "The fever has not affected my usual activities, sleep, work, or eating.",
             "fever_treatment": "I took paracetamol 500 mg last night and it helped a little.",
             "fever_exposure": "No recent travel or unusual exposure.",
-            "fever_contacts": "No one around me has been unwell recently.",
+            "fever_contacts": "No sick contacts; no one around me has been unwell recently.",
             "headache_onset": "It began gradually yesterday.",
             "headache_character": "It is throbbing at both temples.",
             "headache_associated": "I have mild nausea and light sensitivity.",
@@ -592,7 +601,7 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_simulated_patients_require_complaint_specific_core_coverage(self):
         scenarios = [
-            ("Fever since yesterday", "fever_temperature", ("fever_onset", "fever_temperature", "fever_associated", "fever_neurologic_warning", "fever_previous"), {"common_medications": "I take paracetamol 500 mg at night for this problem."}),
+            ("Fever since yesterday", "fever_temperature", ("fever_onset", "fever_temperature", "fever_associated", "fever_neurologic_warning", "fever_previous", "fever_pattern", "fever_hydration", "fever_impact", "fever_exposure", "fever_contacts"), {"common_medications": "I take paracetamol 500 mg at night for this problem."}),
             ("Headache since yesterday with nausea", "headache_character", ("headache_onset", "headache_character", "headache_associated", "headache_warning_signs", "headache_previous"), {}),
             ("Abdominal pain", "abdominal_location", ("abdominal_onset", "abdominal_location", "abdominal_associated", "abdominal_warning_signs", "abdominal_previous"), {}),
             ("Cough", "cough_onset", ("cough_onset", "cough_breathing", "cough_associated", "cough_warning_signs", "cough_previous"), {}),
@@ -667,6 +676,83 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback["progress"]["asked"], 1)
         self.assertIn("abdomen", fallback["next_question"].lower())
 
+    async def test_fever_partial_safety_answer_triggers_adaptive_clarification_and_carries_missing_domains(self):
+        with patch(
+            "app.api.conversations.suggest_initial_question",
+            new=AsyncMock(return_value={
+                "action": "ask_question",
+                "topic": "fever_neurologic_warning",
+                "question": "With the fever, have you had confusion, a stiff neck, unusual difficulty staying awake, or a new breathing problem?",
+            }),
+        ):
+            started = self.client.post("/conversations", json={"main_concern": "I have a fever."}).json()
+            visit_id = started["visit"]["id"]
+            partial = self.client.post(
+                f"/conversations/{visit_id}/messages", json={"text": "Yes, I have a headache."}
+            ).json()
+
+        self.assertEqual(partial["progress"]["coverage"]["domains"]["fever_neurologic_warning"], "unanswered")
+        warning_detail = next(item for item in partial["visit"]["notMentioned"] if item.get("question_id") == "fever_neurologic_warning")
+        self.assertEqual(warning_detail["status"], "unanswered")
+        exposure_detail = next(item for item in partial["visit"]["notMentioned"] if item.get("question_id") == "fever_exposure")
+        self.assertEqual(exposure_detail["status"], "not_asked")
+        warning_unknown = next(item for item in partial["visit"]["clinicalFacts"]["unknownInformation"] if item["label"] == "Warning signs")
+        self.assertEqual(warning_unknown["status"], "unanswered")
+        self.assertIn("clear answer", partial["next_question"].casefold())
+        self.assertIn("confusion", partial["next_question"].casefold())
+        self.assertEqual(self.asked_ids(visit_id)[-1], "fever_neurologic_clarification")
+        question_history = self.client.get(f"/conversations/{visit_id}").json()["messages"]
+        assistant_questions = [item["text"] for item in question_history if item["author"] == "CARETAI" and "?" in item["text"]]
+        self.assertEqual(len(assistant_questions), len(set(assistant_questions)))
+
+        clarified_answer = "No confusion, stiff neck, unusual difficulty staying awake, or breathing problems."
+        clarified = self.client.post(
+            f"/conversations/{visit_id}/messages", json={"text": clarified_answer}
+        ).json()
+        self.assertNotEqual(clarified["progress"]["coverage"]["domains"]["fever_neurologic_warning"], "unanswered")
+        clarified_card = next(item for item in clarified["visit"]["notMentioned"] if item["label"] == "Warning signs")
+        self.assertEqual(clarified_card["value"], clarified_answer)
+        self.assertEqual(clarified_card["status"], "denied")
+        final = self.finish_local_interview(
+            visit_id,
+            clarified,
+            {
+                "fever_previous": "Yes, I had this fever two times before.",
+                "fever_pattern": "It comes and goes twice daily, and it is worse at night.",
+                "fever_hydration": "I can drink fluids and urinate as usual.",
+                "fever_impact": "The fever has affected my work and sleep.",
+                "fever_exposure": "I have not travelled recently and know of no relevant exposure.",
+                "fever_contacts": "No sick contacts; no one around me has been unwell.",
+            },
+        )
+        self.assertEqual(final["progress"]["status"], "completed")
+        asked = self.asked_ids(visit_id)
+        for question_id in (
+            "fever_neurologic_clarification", "fever_previous", "fever_pattern",
+            "fever_hydration", "fever_impact", "fever_exposure", "fever_contacts",
+        ):
+            self.assertIn(question_id, asked)
+        self.assertEqual(asked.count("fever_neurologic_warning"), 1)
+
+        facts = final["visit"]["clinicalFacts"]
+        additional = {item["label"]: item for item in facts["additionalInformation"]}
+        self.assertIn("two times before", additional["Previous episodes"]["value"])
+        self.assertEqual(additional["Pattern and progression"]["value"], "It comes and goes twice daily, and it is worse at night")
+        self.assertEqual(additional["Daily impact"]["value"], "The fever has affected my work and sleep")
+        self.assertEqual(additional["Travel and exposure"]["value"], "I have not travelled recently and know of no relevant exposure")
+        self.assertEqual(additional["Sick contacts"]["value"], "No sick contacts; no one around me has been unwell")
+        self.assertNotIn("Frequency", additional)
+        report = final["draft_report"]["summary"]
+        for value in (
+            "Previous episodes: Yes, I had this fever two times before",
+            "Pattern and progression: It comes and goes twice daily, and it is worse at night",
+            "Daily impact: The fever has affected my work and sleep",
+            "Travel and exposure: I have not travelled recently and know of no relevant exposure",
+            "Sick contacts: No sick contacts; no one around me has been unwell",
+        ):
+            self.assertIn(value, report)
+        self.assertIn("Information Not Yet Known:", report)
+
     async def test_unknown_answer_is_preserved_as_unknown_not_negative(self):
         followups = [
             {"topic": "fever_neurologic_warning", "question": "Any neck stiffness, confusion, or unusual drowsiness?"},
@@ -717,11 +803,11 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.client.post(f"/conversations/{visit_id}/messages", json={"text": "39 C"})
             self.client.post(
                 f"/conversations/{visit_id}/messages",
-                json={"text": "No neck stiffness, confusion, or unusual drowsiness."},
+                json={"text": "No neck stiffness, confusion, unusual drowsiness, or breathing problems."},
             )
             final = self.client.post(
                 f"/conversations/{visit_id}/messages",
-                json={"text": "No other symptoms. Actually, the maximum was 38 C, not 39 C."},
+                json={"text": "It comes and goes and is improving. No other symptoms. Actually, the maximum was 38 C, not 39 C."},
             ).json()
             for _ in range(30):
                 if self.asked_ids(visit_id)[-1] == "final_open_question":

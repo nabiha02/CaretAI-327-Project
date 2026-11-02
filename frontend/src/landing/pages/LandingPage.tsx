@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { getActiveDemoRole, type DemoRole } from "../../auth/services/demoAuth";
+import { useAuth } from "../../auth/AuthContext";
 import "../styles/landing.css";
 
-export type CaretaiRole = DemoRole;
+export type CaretaiRole = "patient" | "caregiver" | "doctor";
 
 type IconName = "arrow" | "brand" | "chat" | "check" | "close" | "doctor" | "history" | "language" | "menu" | "mic" | "shield" | "spark" | "user" | "video";
 
@@ -185,6 +185,7 @@ function Footer() {
 }
 
 export default function LandingPage() {
-  const role = getActiveDemoRole();
+  const { user } = useAuth();
+  const role = user?.role ?? null;
   return <div className="care-page"><Navbar role={role} /><main><Hero role={role} /><ConversationStage /><UnderstandingStage /><ConfirmationStage /><DoctorStage /><ConnectedStory /><Responsibility /><Audience /><LanguageDemo /><Safety /><section className="final-cta"><Reveal><span><Icon name="brand" size={27} /></span><h2>Keep every conversation connected.</h2><p>Start with a conversation. Review what was understood. Build a clearer history over time.</p><div><CTA to="/auth/sign-up">Get Started <Icon name="arrow" size={15} /></CTA><CTA to="/auth/sign-in" quiet>Sign In</CTA></div><small>This tool collects information for a doctor; it does not provide a diagnosis.</small></Reveal></section></main><Footer /></div>;
 }

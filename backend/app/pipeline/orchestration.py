@@ -10,6 +10,7 @@ from typing import Any
 from app.pipeline.clinical_facts import extract_clinical_facts, format_clinical_summary
 from app.pipeline.clinical_question_bank import (
     completion_domain_ids,
+    required_question_ids,
     explicit_coverage_ids,
     domains_for_concern,
 )
@@ -77,7 +78,7 @@ def _select_turn_question(
                         seen.add(item["id"])
     eligible_by_id = {item["id"]: item for item in candidate_questions}
     if isinstance(suggestion, dict) and suggestion.get("action") == "complete_interview":
-        required_ids = set(completion_domain_ids(main_concern))
+        required_ids = set(required_question_ids(main_concern, state.unanswered_domain_ids))
         eligible_by_id = {
             question_id: item for question_id, item in eligible_by_id.items()
             if question_id in required_ids
@@ -89,7 +90,7 @@ def _select_turn_question(
                 if item.get("priority", 0) >= FALLBACK_RELEVANCE_THRESHOLD
             }
         else:
-            required_ids = set(completion_domain_ids(main_concern))
+            required_ids = set(required_question_ids(main_concern, state.unanswered_domain_ids))
             allow_alternative = len((state.unknown_domain_ids | state.uncertain_domain_ids) & required_ids) >= 3
             eligible_by_id = {
                 question_id: item for question_id, item in eligible_by_id.items()
@@ -248,6 +249,7 @@ def start_conversation(
     language: str,
     reporter: str,
     ai_question: dict[str, Any] | None = None,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     original_opening = main_concern
     safety = assess_safety(original_opening, language)
@@ -332,6 +334,7 @@ def start_conversation(
         },
         intake_step=state.answered,
         completed=state.completed,
+        owner_id=owner_id,
     )
     patient_message = insert_message(connection, visit["id"], reporter, original_opening)
     assistant_text = safety.response if safety.urgent else (
@@ -470,14 +473,15 @@ def record_patient_message(
         if derived_concern != NOT_REPORTED:
             updates["mainConcern"] = extract_main_concern(derived_concern)
         covered_fact_ids = tuple(dict.fromkeys((*fact.covered_fact_ids, *reliable_fact_ids)))
+        status_domain_id = question.get("fact_id", question["id"])
         next_state = state.record_answer(
             covered_fact_ids,
-            unknown_question_id=question["id"] if fact.response_status == "unknown" else None,
-            uncertain_question_id=question["id"] if fact.response_status == "uncertain" else None,
-            declined_question_id=question["id"] if fact.response_status == "declined" else None,
-            denied_question_id=question["id"] if fact.response_status == "denied" else None,
-            not_relevant_question_id=question["id"] if fact.response_status == "not_relevant" else None,
-            unanswered_question_id=question["id"] if fact.response_status == "unanswered" else None,
+            unknown_question_id=status_domain_id if fact.response_status == "unknown" else None,
+            uncertain_question_id=status_domain_id if fact.response_status == "uncertain" else None,
+            declined_question_id=status_domain_id if fact.response_status == "declined" else None,
+            denied_question_id=status_domain_id if fact.response_status == "denied" else None,
+            not_relevant_question_id=status_domain_id if fact.response_status == "not_relevant" else None,
+            unanswered_question_id=status_domain_id if fact.response_status == "unanswered" else None,
         )
         concern = updates.get("mainConcern", visit.get("mainConcern", ""))
         next_state = replace(next_state, main_concern=concern)

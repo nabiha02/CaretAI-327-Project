@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.pipeline.conversation_summary import derive_main_concern, extract_main_concern
-from app.pipeline.clinical_facts import extract_clinical_facts, format_clinical_summary
+from app.pipeline.clinical_facts import _infer_question_id, extract_clinical_facts, format_clinical_summary
 from app.pipeline.clinical_question_bank import explicit_coverage_ids
 from app.pipeline.draft_generation import build_draft_report
 from app.pipeline.fact_extraction import (
@@ -35,6 +35,13 @@ class PipelineModuleTests(unittest.TestCase):
         os.environ["CARETAI_DB_PATH"] = str(self.database_path)
         os.environ["CARETAI_AI_ENABLED"] = "false"
         self.client = TestClient(app)
+        registered = self.client.post(
+            "/auth/register",
+            json={"full_name": "Test Patient", "email": "pipeline@example.test", "password": "TestPass123", "role": "patient"},
+        )
+        if registered.status_code != 201:
+            self.client.close()
+            raise AssertionError(registered.text)
 
     def tearDown(self):
         self.client.close()
@@ -438,6 +445,46 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertIn("Headache", facts["reportedSymptoms"])
         self.assertIn("Neck stiffness", facts["reportedSymptoms"])
 
+    def test_clinical_finding_aliases_are_one_evidence_linked_finding(self):
+        messages = [
+            {"id": "opening", "author": "Patient", "text": "Fever, neck stiffness, and body aches."},
+            {"id": "warning", "author": "Patient", "text": "A stiff neck is also a warning sign."},
+        ]
+        facts = extract_clinical_facts({"mainConcern": "Fever"}, messages)
+        self.assertEqual(facts["reportedSymptoms"], ["Fever", "Neck stiffness", "Body aches"])
+        neck = [item for item in facts["facts"] if item["label"].casefold() in {"neck stiffness", "stiff neck"}]
+        self.assertEqual(len(neck), 1)
+        self.assertEqual(set(neck[0]["source_message_ids"]), {"opening", "warning"})
+        summary = format_clinical_summary(facts)
+        self.assertEqual(summary.count("- Neck stiffness"), 1)
+
+    def test_medication_information_is_grouped_without_inventing_attributes(self):
+        messages = [
+            {"id": "question", "author": "CARETAI", "text": "Have you taken any medication for this complaint?"},
+            {"id": "answer", "author": "Patient", "text": "I took a Napa Extra."},
+        ]
+        facts = extract_clinical_facts({"mainConcern": "Fever"}, messages)
+        medications = facts["medications"]
+        self.assertEqual(len(medications), 1)
+        medication = medications[0]
+        self.assertEqual(medication["name"], "Napa Extra")
+        self.assertEqual(medication["status"], "reported")
+        self.assertEqual(medication["use"], "Recent medication use for current complaint")
+        self.assertIsNone(medication["amount"])
+        self.assertEqual(medication["strength"], "Unknown")
+        self.assertEqual(medication["formulation"], "Unknown")
+        self.assertEqual(medication["frequency"], "Unknown")
+        self.assertEqual(medication["response"], "Unknown")
+        self.assertEqual(medication["source_message_ids"], ["answer"])
+
+    def test_distinct_reported_medications_remain_separate(self):
+        messages = [
+            {"id": "question", "author": "CARETAI", "text": "Have you taken any medication for this complaint?"},
+            {"id": "answer", "author": "Patient", "text": "I took Napa Extra and ibuprofen."},
+        ]
+        facts = extract_clinical_facts({"mainConcern": "Fever"}, messages)
+        self.assertEqual([item["name"] for item in facts["medications"]], ["Napa Extra", "Ibuprofen"])
+
     def test_paired_answers_recover_legacy_unanswered_domains_and_sync_summary(self):
         exchanges = [
             ("abdominal_onset", "When did the pain begin?", "This morning."),
@@ -488,7 +535,8 @@ class PipelineModuleTests(unittest.TestCase):
         facts = extract_clinical_facts(visit, messages)
         by_label = {item["label"]: item for item in facts["facts"]}
         unknown = {item["label"]: item for item in facts["unknownInformation"]}
-        self.assertEqual(by_label["Onset"]["value"], "This morning")
+        self.assertEqual(by_label["Onset and course"]["value"], "This morning")
+        self.assertEqual(sum(item.get("question_id") == "abdominal_onset" for item in facts["facts"]), 1)
         self.assertEqual(by_label["Location"]["value"], "right side")
         self.assertEqual(by_label["Severity"]["value"], "7/10")
         self.assertEqual(by_label["Severity"]["question_id"], "abdominal_severity")
@@ -521,6 +569,111 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertIn('Patient: "About 7."', draft)
         self.assertIn('source question: How severe is your abdominal pain', draft)
         self.assertEqual(messages, original_messages)
+
+    def test_fever_prior_episode_count_stays_separate_from_current_pattern(self):
+        visit = {
+            "mainConcern": "Fever",
+            "language": "English",
+            "notMentioned": [
+                {
+                    "label": "Similar episodes", "value": "Not yet assessed", "status": "not_asked",
+                    "question_id": "prior_episode", "source_message_id": "patient-prior",
+                },
+                {
+                    "label": "Frequency and pattern", "value": "Not yet assessed", "status": "not_asked",
+                    "question_id": "frequency_and_pattern", "source_message_id": "patient-pattern",
+                },
+            ],
+        }
+        messages = [
+            {"id": "opening", "author": "Patient", "text": "I have a fever."},
+            {"id": "ask-prior", "author": "CARETAI", "text": "Have you had a similar fever or episode like this before?"},
+            {"id": "patient-prior", "author": "Patient", "text": "Yes, I had this fever two times before."},
+            {"id": "ask-pattern", "author": "CARETAI", "text": "Has the fever been constant or coming and going, and is it getting better or worse?"},
+            {"id": "patient-pattern", "author": "Patient", "text": "It comes and goes twice daily, and it is worse at night."},
+        ]
+
+        facts = extract_clinical_facts(visit, messages)
+        additional = {item["label"]: item for item in facts["additionalInformation"]}
+        unknown = {item["label"]: item for item in facts["unknownInformation"]}
+        self.assertIn("two times before", additional["Previous episodes"]["value"])
+        self.assertEqual(additional["Previous episodes"]["status"], "reported")
+        self.assertEqual(additional["Pattern and progression"]["value"], "It comes and goes twice daily, and it is worse at night")
+        self.assertEqual(additional["Pattern and progression"]["question_id"], "fever_pattern")
+        self.assertNotIn("Frequency", additional)
+        self.assertNotIn("Similar episodes", unknown)
+        self.assertNotIn("Frequency and pattern", unknown)
+
+        prior_only = extract_clinical_facts(
+            {
+                "mainConcern": "Fever",
+                "notMentioned": [
+                    {"label": "Similar episodes", "value": "Yes, I had this fever two times before.", "status": "reported", "question_id": "prior_episode", "source_message_id": "patient-prior"},
+                    {"label": "Frequency and pattern", "value": "Not yet assessed", "status": "not_asked", "question_id": "frequency_and_pattern"},
+                ],
+            },
+            messages[:3],
+        )
+        prior_only_unknown = {item["label"]: item for item in prior_only["unknownInformation"]}
+        self.assertEqual(prior_only_unknown["Pattern and progression"]["status"], "not_asked")
+        self.assertNotIn("Frequency", {item["label"] for item in prior_only["additionalInformation"]})
+
+    def test_source_linked_answers_replace_stale_adaptive_missing_statuses(self):
+        exchanges = [
+            ("mental_function", "How have these concerns affected sleep, work, study, relationships, or daily activities?", "It has made it hard to sleep and I missed work."),
+            ("fever_contacts", "Has anyone around you been unwell recently?", "Several family members have been sick recently."),
+            ("abdominal_pattern", "How frequently does the pain occur?", "It comes and goes every hour."),
+        ]
+        messages = [{"id": "opening", "author": "Patient", "text": "I have stomach pain."}]
+        details = []
+        for index, (question_id, question_text, answer) in enumerate(exchanges, start=1):
+            patient_id = f"patient-{index}"
+            messages.extend([
+                {"id": f"assistant-{index}", "author": "CARETAI", "text": question_text},
+                {"id": patient_id, "author": "Patient", "text": answer},
+            ])
+            question = QUESTION_BY_ID[question_id]
+            details.append({
+                "label": question["label"], "value": "Not yet assessed", "status": "not_asked",
+                "question_id": question_id, "source_message_id": patient_id,
+            })
+
+        facts = extract_clinical_facts(
+            {"mainConcern": "Abdominal pain", "notMentioned": details}, messages,
+        )
+        by_label = {item["label"]: item for item in facts["facts"]}
+        unknown = {item["label"]: item for item in facts["unknownInformation"]}
+        self.assertEqual(by_label["Daily functioning"]["value"], "It has made it hard to sleep and I missed work")
+        self.assertEqual(by_label["Daily functioning"]["status"], "reported")
+        self.assertNotIn("Daily functioning", unknown)
+        self.assertEqual(by_label["Sick contacts"]["value"], "Several family members have been sick recently")
+        self.assertEqual(by_label["Sick contacts"]["status"], "reported")
+        self.assertNotIn("Sick contacts", unknown)
+        self.assertEqual(by_label["Pain pattern"]["value"], "It comes and goes every hour")
+        self.assertEqual(by_label["Pain pattern"]["question_id"], "abdominal_pattern")
+        self.assertEqual(sum(item.get("question_id") == "abdominal_pattern" for item in facts["facts"]), 1)
+        self.assertNotIn("Pain pattern", unknown)
+        self.assertEqual(_infer_question_id("How frequently does the pain occur?", "Abdominal pain"), "abdominal_pattern")
+        report = build_draft_report({"mainConcern": "Abdominal pain", "notMentioned": details}, messages)
+        self.assertIn("Daily functioning: It has made it hard to sleep and I missed work", report)
+        self.assertIn("Sick contacts: Several family members have been sick recently", report)
+
+        unanswered = extract_clinical_facts(
+            {
+                "mainConcern": "Abdominal pain",
+                "notMentioned": [{
+                    "label": "Pain pattern", "value": "Asked, but no relevant answer recorded",
+                    "status": "unanswered", "question_id": "abdominal_pattern", "source_message_id": "clarification",
+                }],
+            },
+            [
+                {"id": "opening", "author": "Patient", "text": "I have stomach pain."},
+                {"id": "question", "author": "CARETAI", "text": "How frequently does the pain occur?"},
+                {"id": "clarification", "author": "Patient", "text": "What do you mean?"},
+            ],
+        )
+        unanswered_fact = next(item for item in unanswered["unknownInformation"] if item["label"] == "Pain pattern")
+        self.assertEqual(unanswered_fact["status"], "unanswered")
 
     def test_generic_medication_reference_does_not_invent_a_name(self):
         answer = "Yes, I took a medicine for the pain."
@@ -695,7 +848,7 @@ class PipelineModuleTests(unittest.TestCase):
         for value in ("102 degrees (unit not confirmed)", "Sore throat", "No previous similar episodes reported", "No known medical conditions reported", "Napa Extra; reported amount 5 ml", "Dust", "Allergy reaction: Not established"):
             with self.subTest(value=value):
                 self.assertIn(value, doctor_summary)
-        self.assertIn("unknowns are not negative findings", doctor_summary)
+        self.assertIn("unknowns are not negative findings", doctor_summary.casefold())
         self.assertIn("not a diagnosis", doctor_summary.lower())
 
         draft = build_draft_report(visit, messages)

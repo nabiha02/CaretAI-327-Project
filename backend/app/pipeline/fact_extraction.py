@@ -118,7 +118,13 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         "fever_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
         "fever_temperature": r"\b(?:temperature|temp|measured|reading|thermometer|\d{2,3}(?:\.\d+)?\s*°?\s*(?:c|celsius|f|fahrenheit|degrees?)?)\b",
         "fever_associated": r"\b(?:headache|nausea|vomit|cough|rash|chills?|body aches?|sweating|fatigue|diarrh|pain|symptoms?)\b",
-        "fever_neurologic_warning": r"\b(?:neck stiffness|stiff neck|confusion|drowsiness|breathing|shortness of breath|danger|warning signs?)\b",
+        "fever_pattern": r"\b(?:constant|intermittent|comes and goes|every\s+(?:hour|day|night|morning)|once|twice|several times|getting better|improving|getting worse|worsening|stayed the same|unchanged|same)\b",
+        "fever_neurologic_warning": r"\b(?:neck stiffness|stiff neck|confusion|confused|disorient(?:ed|ation)|drowsiness|breathing|shortness of breath|danger|warning signs?)\b",
+        "fever_neurologic_clarification": r"\b(?:neck stiffness|stiff neck|confusion|confused|disorient(?:ed|ation)|drowsiness|breathing|shortness of breath|warning signs?)\b",
+        "fever_hydration": r"\b(?:drink(?:ing)?|fluids?|urinat(?:e|ing)|urine|dehydrat(?:ed|ion))\b",
+        "fever_impact": r"\b(?:daily activities|usual activities|work|sleep|eating|function(?:ing)?|affect(?:ed|ing)?|impact|no effect|not affecting)\b",
+        "fever_exposure": r"\b(?:travel(?:led|ed)?|trips?|expos(?:ure|ed))\b",
+        "fever_contacts": r"\b(?:sick|ill|unwell|contacts?|family|coworkers?)\b",
         "headache_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|sudden|gradual|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
         "headache_location": r"\b(?:temples?|forehead|back of (?:my )?head|one side|both sides|behind (?:my )?eyes|left|right)\b",
         "headache_character": r"\b(?:throbs?|throbbing|pressure|sharp|dull|ache|aching|pulsing|band-like|twist(?:ing)?|cramp(?:ing)?|stabbing|burning|gripping|squeezing|gnawing)\b",
@@ -160,6 +166,7 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         return True
     if re.fullmatch(r"\s*(?:yes|yeah|yep|correct|i do|i have)[.!\s]*", value) and question_id in {
         "eye_vision", "eye_injury", "eye_appearance", "eye_previous",
+        "fever_neurologic_clarification",
         "common_medical_history", "common_medications", "common_allergies",
     }:
         return True
@@ -171,7 +178,8 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         "fever_previous", "headache_previous", "abdominal_previous",
         "cough_previous", "chest_previous", "eye_vision", "eye_injury",
         "eye_appearance", "eye_previous", "common_medical_history",
-        "common_medications", "common_allergies",
+        "common_medications", "common_allergies", "fever_neurologic_clarification",
+        "fever_hydration", "fever_contacts",
     }:
         return True
     return bool(re.search(pattern, value))

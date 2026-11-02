@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useAuth } from "../../auth/AuthContext";
 import { Icon } from "./Icon";
 
 export function PatientHeader({
@@ -23,6 +24,10 @@ export function PatientHeader({
   onLogout: () => void;
 }) {
   const [profileOpen, setProfileOpen] = useState(false);
+  const { user } = useAuth();
+  const accountName = user?.full_name?.trim() || "Account";
+  const accountRole = user?.role === "caregiver" ? "Caregiver" : user?.role === "doctor" ? "Doctor" : "Patient";
+  const accountInitials = accountName.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("") || "P";
   return (
     <header className="patient-global-header">
       <div className="patient-global-header__left">
@@ -45,8 +50,8 @@ export function PatientHeader({
           )}
         </div>
         <div className="profile-control">
-          <button className="avatar avatar--top avatar--button" type="button" aria-label="Open profile menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>CH</button>
-          {profileOpen && <div className="profile-menu"><div><strong>Chaiti</strong><span>Caregiver</span></div><button type="button" onClick={() => onNavigate("Patient Profile")}><Icon name="user" size={15} /> Patient Profile</button><button type="button" onClick={() => onNavigate("Settings")}><Icon name="settings" size={15} /> Settings</button><button type="button" onClick={onLogout}><Icon name="logout" size={15} /> Log out</button></div>}
+          <button className="avatar avatar--top avatar--button" type="button" aria-label="Open profile menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>{accountInitials}</button>
+          {profileOpen && <div className="profile-menu"><div><strong>{accountName}</strong><span>{accountRole}</span></div><button type="button" onClick={() => onNavigate("Patient Profile")}><Icon name="user" size={15} /> Patient Profile</button><button type="button" onClick={() => onNavigate("Settings")}><Icon name="settings" size={15} /> Settings</button><button type="button" onClick={onLogout}><Icon name="logout" size={15} /> Log out</button></div>}
         </div>
       </div>
     </header>

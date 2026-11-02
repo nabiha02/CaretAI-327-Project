@@ -55,8 +55,25 @@ def database_connection() -> Iterator[sqlite3.Connection]:
     try:
         connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('patient', 'caregiver', 'doctor')),
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id);
             CREATE TABLE IF NOT EXISTS visits (
                 id TEXT PRIMARY KEY,
+                owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
                 date TEXT NOT NULL,
                 mode TEXT NOT NULL,
                 language TEXT NOT NULL,
@@ -100,7 +117,13 @@ def database_connection() -> Iterator[sqlite3.Connection]:
             """
         )
 
-        # Additive local upgrade: old rows and their integer relationships remain intact.
+        # Additive local upgrades preserve existing users and visit relationships.
+        _ensure_column(connection, "users", "date_of_birth", "TEXT")
+        _ensure_column(connection, "users", "patient_name", "TEXT")
+        _ensure_column(connection, "users", "patient_date_of_birth", "TEXT")
+        _ensure_column(connection, "users", "caregiver_relationship", "TEXT")
+        _ensure_column(connection, "visits", "owner_id", "TEXT REFERENCES users(id) ON DELETE SET NULL")
+        connection.execute("CREATE INDEX IF NOT EXISTS visits_owner_created_idx ON visits(owner_id, created_at)")
         _ensure_column(connection, "visits", "intake_step", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(connection, "visits", "completed", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(connection, "visits", "askedQuestionIds", "TEXT NOT NULL DEFAULT '[]'")

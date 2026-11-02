@@ -51,6 +51,7 @@ def insert_visit(
     *,
     intake_step: int = 0,
     completed: bool = False,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     data = dict(values)
     data.setdefault("askedQuestionIds", [])
@@ -62,6 +63,7 @@ def insert_visit(
     data["safetyEscalated"] = int(bool(data["safetyEscalated"]))
     public_id = str(uuid4())
     data[_canonical_id_column(connection, "visits")] = public_id
+    data["owner_id"] = owner_id
     data.update({"intake_step": intake_step, "completed": int(completed), "created_at": utc_now()})
     columns = list(data)
     placeholders = ", ".join("?" for _ in columns)
@@ -73,25 +75,38 @@ def insert_visit(
     return get_visit(connection, public_id)  # type: ignore[return-value]
 
 
-def get_visit(connection: sqlite3.Connection, visit_id: Any) -> dict[str, Any] | None:
+def get_visit(connection: sqlite3.Connection, visit_id: Any, owner_id: str | None = None) -> dict[str, Any] | None:
     id_column = _canonical_id_column(connection, "visits")
-    row = connection.execute(
-        f'SELECT * FROM visits WHERE "{id_column}" = ?', (str(visit_id),)
-    ).fetchone()
+    query = f'SELECT * FROM visits WHERE "{id_column}" = ?'
+    parameters: list[Any] = [str(visit_id)]
+    if owner_id is not None:
+        query += " AND owner_id = ?"
+        parameters.append(owner_id)
+    row = connection.execute(query, parameters).fetchone()
     return visit_from_row(row) if row else None
 
 
-def get_intake_state(connection: sqlite3.Connection, visit_id: Any) -> sqlite3.Row | None:
+def get_intake_state(connection: sqlite3.Connection, visit_id: Any, owner_id: str | None = None) -> sqlite3.Row | None:
     id_column = _canonical_id_column(connection, "visits")
-    return connection.execute(
+    query = (
         f'SELECT intake_step, completed, "askedQuestionIds", "coveredFactIds", "safetyEscalated" '
-        f'FROM visits WHERE "{id_column}" = ?',
-        (str(visit_id),),
-    ).fetchone()
+        f'FROM visits WHERE "{id_column}" = ?'
+    )
+    parameters: list[Any] = [str(visit_id)]
+    if owner_id is not None:
+        query += " AND owner_id = ?"
+        parameters.append(owner_id)
+    return connection.execute(query, parameters).fetchone()
 
 
-def list_visits(connection: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = connection.execute("SELECT * FROM visits ORDER BY created_at DESC, rowid DESC").fetchall()
+def list_visits(connection: sqlite3.Connection, owner_id: str | None = None) -> list[dict[str, Any]]:
+    if owner_id is None:
+        rows = connection.execute("SELECT * FROM visits ORDER BY created_at DESC, rowid DESC").fetchall()
+    else:
+        rows = connection.execute(
+            "SELECT * FROM visits WHERE owner_id = ? ORDER BY created_at DESC, rowid DESC",
+            (owner_id,),
+        ).fetchall()
     return [visit_from_row(row) for row in rows]
 
 
@@ -147,15 +162,25 @@ def insert_message(connection: sqlite3.Connection, visit_id: Any, author: str, t
     return _message_from_row(row)
 
 
-def list_messages(connection: sqlite3.Connection, visit_id: Any | None = None) -> list[dict[str, Any]]:
+def list_messages(
+    connection: sqlite3.Connection,
+    visit_id: Any | None = None,
+    owner_id: str | None = None,
+) -> list[dict[str, Any]]:
     query = _message_select(connection)
+    conditions: list[str] = []
     parameters: list[Any] = []
     if visit_id is not None:
         storage_visit_id = _visit_storage_id(connection, visit_id)
         if storage_visit_id is None:
             return []
-        query += " WHERE m.visit_id = ?"
+        conditions.append("m.visit_id = ?")
         parameters.append(storage_visit_id)
+    if owner_id is not None:
+        conditions.append("v.owner_id = ?")
+        parameters.append(owner_id)
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY m.rowid"
     rows = connection.execute(query, parameters).fetchall()
     return [_message_from_row(row) for row in rows]
@@ -200,11 +225,14 @@ def insert_report(connection: sqlite3.Connection, values: dict[str, Any]) -> dic
     return get_report(connection, public_id)  # type: ignore[return-value]
 
 
-def get_report(connection: sqlite3.Connection, report_id: Any) -> dict[str, Any] | None:
+def get_report(connection: sqlite3.Connection, report_id: Any, owner_id: str | None = None) -> dict[str, Any] | None:
     id_column = _canonical_id_column(connection, "reports")
-    row = connection.execute(
-        _report_select(connection) + f' WHERE r."{id_column}" = ?', (str(report_id),)
-    ).fetchone()
+    query = _report_select(connection) + f' WHERE r."{id_column}" = ?'
+    parameters: list[Any] = [str(report_id)]
+    if owner_id is not None:
+        query += " AND v.owner_id = ?"
+        parameters.append(owner_id)
+    row = connection.execute(query, parameters).fetchone()
     return _report_from_row(row) if row else None
 
 
@@ -212,6 +240,7 @@ def list_reports(
     connection: sqlite3.Connection,
     visit_id: Any | None = None,
     status: str | None = None,
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     query = _report_select(connection) + " WHERE 1 = 1"
     parameters: list[Any] = []
@@ -224,12 +253,22 @@ def list_reports(
     if status is not None:
         query += " AND r.status = ?"
         parameters.append(status)
+    if owner_id is not None:
+        query += " AND v.owner_id = ?"
+        parameters.append(owner_id)
     query += " ORDER BY r.rowid DESC"
     return [_report_from_row(row) for row in connection.execute(query, parameters).fetchall()]
 
 
-def update_report(connection: sqlite3.Connection, report_id: Any, values: dict[str, Any]) -> dict[str, Any] | None:
+def update_report(
+    connection: sqlite3.Connection,
+    report_id: Any,
+    values: dict[str, Any],
+    owner_id: str | None = None,
+) -> dict[str, Any] | None:
     data = dict(values)
+    if owner_id is not None and get_report(connection, report_id, owner_id) is None:
+        return None
     storage_id = _report_storage_id(connection, report_id)
     if storage_id is None:
         return None
@@ -240,7 +279,7 @@ def update_report(connection: sqlite3.Connection, report_id: Any, values: dict[s
             f"UPDATE reports SET {assignments} WHERE id = ?",
             [*data.values(), storage_id],
         )
-    return get_report(connection, report_id)
+    return get_report(connection, report_id, owner_id)
 
 
 def visit_from_row(row: sqlite3.Row) -> dict[str, Any]:

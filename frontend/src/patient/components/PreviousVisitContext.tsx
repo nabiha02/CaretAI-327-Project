@@ -1,4 +1,5 @@
 import { Icon } from "./Icon";
+import type { ApiVisit } from "../../app/api";
 import type { VisitRecord } from "../types";
 
 export function PreviousVisitContext({
@@ -7,7 +8,7 @@ export function PreviousVisitContext({
   onToggle,
   onView,
 }: {
-  visit: VisitRecord;
+  visit: VisitRecord | ApiVisit;
   expanded: boolean;
   onToggle: () => void;
   onView: () => void;

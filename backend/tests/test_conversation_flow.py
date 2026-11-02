@@ -21,6 +21,13 @@ class ConversationFlowTests(unittest.TestCase):
         os.environ["CARETAI_DB_PATH"] = str(self.database_path)
         os.environ["CARETAI_AI_ENABLED"] = "false"
         self.client = TestClient(app)
+        registered = self.client.post(
+            "/auth/register",
+            json={"full_name": "Test Patient", "email": "conversation@example.test", "password": "TestPass123", "role": "patient"},
+        )
+        if registered.status_code != 201:
+            self.client.close()
+            raise AssertionError(registered.text)
 
     def tearDown(self):
         self.client.close()
@@ -119,6 +126,7 @@ class ConversationFlowTests(unittest.TestCase):
 
         # The draft is persisted to disk, not held only in the request process.
         reopened_client = TestClient(app)
+        reopened_client.cookies.update(self.client.cookies)
         reloaded = reopened_client.get(f"/reports/?visit_id={visit_id}")
         reopened_client.close()
         self.assertEqual(reloaded.status_code, 200)
@@ -161,6 +169,63 @@ class ConversationFlowTests(unittest.TestCase):
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertEqual(updated.json()["status"], "Pending")
         self.assertEqual(self.client.get(f"/visits/{visit_id}").json()["mainConcern"], "Headache")
+
+    def test_confirmation_edits_update_canonical_facts_and_persist_after_reload(self):
+        started = self.start_conversation(main_concern="I have a headache.")
+        visit_id = started["visit"]["id"]
+        turn = started
+        question = turn.get("next_question")
+        original_medication_answer = "I took Napa Plus and ibuprofen."
+        answered_medication_question = False
+        for _ in range(35):
+            if turn["progress"]["completed"] or not question:
+                break
+            answer = original_medication_answer if any(term in question.casefold() for term in ("medication", "medicine", "drug", "taking anything", "taken anything")) else "I don't know."
+            answered_medication_question = answered_medication_question or answer == original_medication_answer
+            response = self.client.post(f"/conversations/{visit_id}/messages", json={"text": answer})
+            self.assertEqual(response.status_code, 200, response.text)
+            turn = response.json()
+            question = turn.get("next_question")
+        self.assertTrue(answered_medication_question, "the adaptive interview should include medication history")
+        if not turn["progress"]["completed"]:
+            completed = self.client.post(f"/conversations/{visit_id}/messages", json={"text": "No, that's all."})
+            self.assertEqual(completed.status_code, 200, completed.text)
+            turn = completed.json()
+        self.assertTrue(turn["progress"]["completed"])
+
+        before = self.client.get(f"/visits/{visit_id}").json()
+        self.assertIn("Headache", before["clinicalFacts"]["reportedSymptoms"])
+        self.assertTrue(any("onset" in item["label"].casefold() for item in before["clinicalFacts"]["unknownInformation"]))
+        self.assertEqual([item["name"] for item in before["clinicalFacts"]["medications"]], ["Napa Plus", "Ibuprofen"])
+        original_report_id = turn["draft_report"]["id"]
+
+        confirmed = self.client.post(
+            f"/visits/{visit_id}/confirm",
+            json={"reviewed_fields": {"Timeline": "Yesterday.", "Headache": "No.", "Medication name": "Napa Extra"}},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        saved_visit = confirmed.json()["visit"]
+        self.assertEqual(saved_visit["onset"], "Yesterday")
+        onset_record = next(item for item in saved_visit["notMentioned"] if "onset" in item["label"].casefold())
+        self.assertEqual((onset_record["value"], onset_record["status"]), ("Yesterday", "reported"))
+        self.assertFalse(any("onset" in item["label"].casefold() for item in saved_visit["clinicalFacts"]["unknownInformation"]))
+        self.assertNotIn("Headache", saved_visit["clinicalFacts"]["reportedSymptoms"])
+        self.assertIn("Headache", saved_visit["clinicalFacts"]["deniedSymptoms"])
+        self.assertNotIn("Headache", {item["label"] for item in saved_visit["clinicalFacts"]["unknownInformation"]})
+        self.assertEqual([item["name"] for item in saved_visit["clinicalFacts"]["medications"]], ["Napa Extra", "Ibuprofen"])
+        self.assertIn("Napa Extra", confirmed.json()["report"]["summary"])
+        self.assertEqual(confirmed.json()["report"]["id"], original_report_id)
+
+        reloaded = self.client.get(f"/visits/{visit_id}").json()
+        self.assertEqual(reloaded["onset"], "Yesterday")
+        self.assertEqual(reloaded["clinicalFacts"]["deniedSymptoms"], ["Headache"])
+        self.assertEqual([item["name"] for item in reloaded["clinicalFacts"]["medications"]], ["Napa Extra", "Ibuprofen"])
+        persisted_report = self.client.get(f"/reports/?visit_id={visit_id}").json()[0]
+        self.assertEqual(persisted_report["summary"], confirmed.json()["report"]["summary"])
+        self.assertIn("Napa Extra", persisted_report["summary"])
+        transcript = self.client.get(f"/conversations/{visit_id}").json()["messages"]
+        self.assertIn(original_medication_answer, [item["text"] for item in transcript])
+        self.assertEqual(transcript[0]["text"], "I have a headache.")
 
     def test_patient_confirmation_persists_fields_and_refreshes_draft(self):
         started = self.start_conversation(main_concern="Headache reported today")
@@ -206,6 +271,9 @@ class ConversationFlowTests(unittest.TestCase):
         self.assertTrue(visits[0]["review"]["patientConfirmed"])
 
     def test_additive_legacy_sqlite_upgrade_preserves_rows_and_links(self):
+        self.client.close()
+        self.database_path = Path(self.temp_dir.name) / "legacy.sqlite3"
+        os.environ["CARETAI_DB_PATH"] = str(self.database_path)
         legacy = sqlite3.connect(self.database_path)
         legacy.executescript(
             """
@@ -246,6 +314,16 @@ class ConversationFlowTests(unittest.TestCase):
         )
         legacy.commit()
         legacy.close()
+        self.client = TestClient(app)
+        registered = self.client.post(
+            "/auth/register",
+            json={"full_name": "Legacy Owner", "email": "legacy@example.test", "password": "LegacyPass123", "role": "patient"},
+        )
+        self.assertEqual(registered.status_code, 201, registered.text)
+        migrated = sqlite3.connect(self.database_path)
+        migrated.execute("UPDATE visits SET owner_id = ? WHERE id = 41", (registered.json()["id"],))
+        migrated.commit()
+        migrated.close()
 
         visits = self.client.get("/visits/")
         self.assertEqual(visits.status_code, 200, visits.text)

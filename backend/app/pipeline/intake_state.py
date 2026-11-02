@@ -7,6 +7,7 @@ from typing import Any
 from app.pipeline.conversation_summary import has_substantive_concern
 from app.pipeline.clinical_question_bank import (
     completion_domain_ids,
+    required_question_ids,
     domains_for_concern,
     matching_complaints,
 )
@@ -102,22 +103,23 @@ class IntakeState:
         unanswered_ids: set[str] = set()
         for question_id in asked:
             question = QUESTION_BY_ID.get(question_id)
+            status_domain_id = question.get("fact_id", question_id) if question else question_id
             status = status_by_id.get(question_id, "")
             value = value_by_id.get(question_id, "")
             if not status and question:
                 value = label_values.get(question["label"], value)
             if status == "unknown" or (not status and value in unknown_values):
-                unknown_ids.add(question_id)
+                unknown_ids.add(status_domain_id)
             elif status == "uncertain" or (not status and value in uncertain_values):
-                uncertain_ids.add(question_id)
+                uncertain_ids.add(status_domain_id)
             elif status == "declined" or "prefer not" in value or "declined" in value:
-                declined_ids.add(question_id)
+                declined_ids.add(status_domain_id)
             elif status == "denied":
-                denied_ids.add(question_id)
+                denied_ids.add(status_domain_id)
             elif status == "not_relevant":
-                not_relevant_ids.add(question_id)
+                not_relevant_ids.add(status_domain_id)
             elif status == "unanswered":
-                unanswered_ids.add(question_id)
+                unanswered_ids.add(status_domain_id)
 
         # A valid active state has one unanswered prompt at the end of its asked list.
         answered = min(answered, len(asked)) if asked else 0
@@ -158,11 +160,11 @@ class IntakeState:
         """Current domain coverage; explored unknowns remain distinct from negatives."""
         if matching_complaints(self.main_concern):
             domains = domains_for_concern(self.main_concern)
-            completion_ids = completion_domain_ids(self.main_concern)
+            completion_ids = required_question_ids(self.main_concern, self.unanswered_domain_ids)
         else:
             from app.pipeline.question_selection import QUESTION_BY_ID
 
-            completion_ids = completion_domain_ids(self.main_concern)
+            completion_ids = required_question_ids(self.main_concern, self.unanswered_domain_ids)
             domains = [
                 {"id": question_id, "label": QUESTION_BY_ID[question_id]["label"]}
                 for question_id in completion_ids
@@ -170,13 +172,13 @@ class IntakeState:
 
         statuses = {
             domain["id"]: (
-                "covered" if domain["id"] in self.covered_fact_ids
-                else "unknown" if domain["id"] in self.unknown_domain_ids
-                else "uncertain" if domain["id"] in self.uncertain_domain_ids
-                else "declined" if domain["id"] in self.declined_domain_ids
-                else "denied" if domain["id"] in self.denied_domain_ids
-                else "not_relevant" if domain["id"] in self.not_relevant_domain_ids
-                else "unanswered" if domain["id"] in self.unanswered_domain_ids
+                "covered" if domain.get("fact_id", domain["id"]) in self.covered_fact_ids
+                else "unknown" if domain.get("fact_id", domain["id"]) in self.unknown_domain_ids
+                else "uncertain" if domain.get("fact_id", domain["id"]) in self.uncertain_domain_ids
+                else "declined" if domain.get("fact_id", domain["id"]) in self.declined_domain_ids
+                else "denied" if domain.get("fact_id", domain["id"]) in self.denied_domain_ids
+                else "not_relevant" if domain.get("fact_id", domain["id"]) in self.not_relevant_domain_ids
+                else "unanswered" if domain.get("fact_id", domain["id"]) in self.unanswered_domain_ids
                 else "not_covered"
             )
             for domain in domains
@@ -257,13 +259,15 @@ class IntakeState:
         denied_question_id: str | None = None,
         not_relevant_question_id: str | None = None,
     ) -> "IntakeState":
-        covered = self.covered_fact_ids.union(covered_fact_ids)
-        unknown = self.unknown_domain_ids
-        uncertain = self.uncertain_domain_ids
-        declined = self.declined_domain_ids
-        denied = self.denied_domain_ids
-        not_relevant = self.not_relevant_domain_ids
-        unanswered = self.unanswered_domain_ids
+        newly_covered = frozenset(covered_fact_ids)
+        covered = self.covered_fact_ids.union(newly_covered)
+        # A targeted follow-up can resolve a previously unanswered compound domain.
+        unknown = self.unknown_domain_ids.difference(newly_covered)
+        uncertain = self.uncertain_domain_ids.difference(newly_covered)
+        declined = self.declined_domain_ids.difference(newly_covered)
+        denied = self.denied_domain_ids.difference(newly_covered)
+        not_relevant = self.not_relevant_domain_ids.difference(newly_covered)
+        unanswered = self.unanswered_domain_ids.difference(newly_covered)
         if unknown_question_id:
             unknown = unknown.union({unknown_question_id})
         if uncertain_question_id:

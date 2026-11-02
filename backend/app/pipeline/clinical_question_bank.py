@@ -53,6 +53,7 @@ def _domain(
     question_bn: str,
     documentation: tuple[str, ...],
     warning_signs: tuple[str, ...] = (),
+    fact_id: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": topic,
@@ -63,6 +64,7 @@ def _domain(
         "bn": question_bn,
         "warning_signs": list(warning_signs),
         "documentation": list(documentation),
+        **({"fact_id": fact_id} if fact_id else {}),
     }
 
 
@@ -86,13 +88,20 @@ CLINICAL_QUESTION_BANK: dict[str, dict[str, Any]] = {
     "fever": {
         "label": "Fever",
         "terms": (r"\bfever\b", r"\bhigh temperature\b", r"জ্বর"),
-        "completion_domains": ("fever_onset", "fever_temperature", "fever_associated", "fever_neurologic_warning", "fever_previous"),
+        "completion_domains": (
+            "fever_onset", "fever_temperature", "fever_associated",
+            "fever_neurologic_warning", "fever_previous", "fever_pattern",
+            "fever_hydration", "fever_impact", "fever_exposure", "fever_contacts",
+        ),
         "domains": (
             _domain("fever_onset", "Onset and duration", 100, "When did the fever begin, and how has it changed?", "জ্বর কখন শুরু হয়েছে, এবং সময়ের সঙ্গে কীভাবে বদলেছে?", ("Onset, duration, and course",)),
             _domain("fever_temperature", "Measured temperature and severity", 96, "Have you measured a temperature? If so, what was the reading, when, and in which unit?", "তাপমাত্রা মেপেছেন কি? মেপে থাকলে কত ছিল, কখন, এবং কোন এককে?", ("Measured value, unit, and time if known",)),
             _domain("fever_associated", "Associated symptoms", 92, "What other symptoms, if any, have occurred along with the fever?", "জ্বরের সঙ্গে আর কোনো লক্ষণ হয়েছে কি?", ("Associated symptoms explicitly reported or denied",)),
             _domain("fever_neurologic_warning", "Warning signs", 90, "With the fever, have you noticed a stiff neck, confusion, unusual difficulty staying awake, or a new breathing problem?", "জ্বরের সঙ্গে ঘাড় শক্ত, বিভ্রান্তি, জেগে থাকতে অস্বাভাবিক কষ্ট, বা নতুন শ্বাসকষ্ট হয়েছে কি?", ("Relevant warning signs explicitly reported or denied",), ("Neck stiffness", "Confusion", "Unusual drowsiness", "Breathing difficulty")),
-            _domain("fever_hydration", "Hydration and functional impact", 78, "Are you able to drink fluids and urinate about as usual, and how is the fever affecting daily activities?", "আপনি কি স্বাভাবিকের মতো পানি পান ও প্রস্রাব করতে পারছেন, এবং জ্বর দৈনন্দিন কাজে কী প্রভাব ফেলছে?", ("Fluid intake, urination, and functional impact",)),
+            _domain("fever_neurologic_clarification", "Warning signs", 105, "I did not get a clear answer about these warning signs. With the fever, have you had confusion, a stiff neck, unusual difficulty staying awake, or a new breathing problem?",  "এই সতর্ক লক্ষণগুলো সম্পর্কে স্পষ্ট উত্তর পাইনি। জ্বরের সঙ্গে বিভ্রান্তি, ঘাড় শক্ত, জেগে থাকতে অস্বাভাবিক কষ্ট, বা নতুন শ্বাসকষ্ট হয়েছে কি?", ("Clarification of warning signs not addressed in the prior answer",), ("Neck stiffness", "Confusion", "Unusual drowsiness", "Breathing difficulty"), "fever_neurologic_warning"),
+            _domain("fever_hydration", "Hydration", 78, "Can you drink fluids and urinate about as usual?", "আপনি কি স্বাভাবিকের মতো পানি পান ও প্রস্রাব করতে পারছেন?", ("Fluid intake and urination",)),
+            _domain("fever_impact", "Daily impact", 80, "How has the fever affected your usual activities, sleep, work, or eating?", "জ্বর আপনার স্বাভাবিক কাজ, ঘুম, কাজকর্ম বা খাওয়ায় কী প্রভাব ফেলেছে?", ("Daily functional impact as reported",)),
+
             _domain("fever_previous", "Previous episodes", 66, "Have you had a similar fever or episode like this before?", "আগে কি একই ধরনের জ্বর বা এমন পর্ব হয়েছে?", ("Previous similar episodes",)),
             _domain("fever_pattern", "Pattern and progression", 82, "Has the fever been constant or coming and going, and is it getting better or worse?", "জ্বর কি একটানা থাকে নাকি আসে-যায়, এবং বাড়ছে নাকি কমছে?", ("Pattern and progression as reported",)),
             _domain("fever_treatment", "Medication and response", 74, "Have you taken anything for the fever, and did it make a difference?", "জ্বরের জন্য কিছু খেয়েছেন কি, এবং তাতে কোনো পরিবর্তন হয়েছে?", ("Medication and response as reported",)),
@@ -214,6 +223,15 @@ def completion_domain_ids(text: str) -> tuple[str, ...]:
     if not complaint_domains:
         return ("onset", "other_details", "prior_episode", "health_history", "medications", "allergies")
     return tuple(dict.fromkeys((*complaint_domains, "common_medical_history", "common_medications", "common_allergies")))
+
+
+def required_question_ids(text: str, unanswered_domain_ids: Any = ()) -> tuple[str, ...]:
+    """Include a targeted follow-up only when a compound safety answer was partial."""
+    required = list(completion_domain_ids(text))
+    unanswered = set(unanswered_domain_ids or ())
+    if "fever" in matching_complaints(text) and "fever_neurologic_warning" in unanswered:
+        required.append("fever_neurologic_clarification")
+    return tuple(dict.fromkeys(required))
 
 
 def all_question_domains() -> list[dict[str, Any]]:
@@ -407,12 +425,17 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
         covered.add("fever_hydration")
     if re.search(r"\b(?:urinat(?:e|ing)|painful urination|urinary)\b", value) and "abdominal_pain" in matched:
         covered.add("abdominal_urinary")
-    if re.search(r"\b(?:travel(?:led|ed)?|trip|expos(?:ure|ed)|sick contact|someone.*(?:sick|unwell))\b", value):
+    if re.search(r"\b(?:travel(?:led|ed)?|trips?|expos(?:ure|ed))\b", value):
         if "fever" in matched:
-            covered.update({"fever_exposure", "fever_contacts"})
+            covered.add("fever_exposure")
         if "cough" in matched:
             covered.add("cough_exposure")
-    if re.search(r"\b(?:sleep|work|school|study|daily activities|usual activities|function)\b", value):
+    if re.search(r"\b(?:sick contacts?|(?:someone|anyone|anybody|people|family|coworkers?)\b[^.!?]{0,60}\b(?:sick|ill|unwell)|(?:sick|ill|unwell)\b[^.!?]{0,60}\b(?:family|coworkers?|contacts?))\b", value):
+        if "fever" in matched:
+            covered.add("fever_contacts")
+    if re.search(r"\b(?:sleep|work|school|study|daily activities|usual activities|function|affect(?:ed|ing)?|impact)\b", value):
+        if "fever" in matched:
+            covered.add("fever_impact")
         if "headache" in matched:
             covered.add("headache_impact")
         if "cough" in matched:

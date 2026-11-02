@@ -3,6 +3,7 @@
 from app.pipeline.clinical_question_bank import (
     all_question_domains,
     completion_domain_ids,
+    required_question_ids,
     domains_for_concern,
     matching_complaints,
 )
@@ -157,6 +158,8 @@ def eligible_questions(
     for item in candidates:
         question_id = item["id"]
         fact_id = item.get("fact_id", question_id)
+        if question_id == "fever_neurologic_clarification" and "fever_neurologic_warning" not in state.unanswered_domain_ids:
+            continue
         if question_id in state.asked_question_ids or question_id in state.covered_fact_ids:
             continue
         if fact_id in state.covered_fact_ids:
@@ -191,7 +194,7 @@ def adaptive_fallback_suggestion(
                 "coverage": coverage["domains"],
             }
     else:
-        required_ids = set(completion_domain_ids(main_concern))
+        required_ids = set(required_question_ids(main_concern, state.unanswered_domain_ids))
         allow_alternative = len((state.unknown_domain_ids | state.uncertain_domain_ids) & required_ids) >= 3
         eligible = [
             item for item in eligible

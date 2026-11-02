@@ -1,3 +1,4 @@
+import { useAuth } from "../../auth/AuthContext";
 import { Icon } from "./Icon";
 import { navItems } from "../data/navigation";
 
@@ -14,6 +15,11 @@ export function PatientSidebar({
   onLogout: () => void;
   onClose: () => void;
 }) {
+  const { user } = useAuth();
+  const accountName = user?.full_name?.trim() || "Account";
+  const accountRole = user?.role === "caregiver" ? "Caregiver" : user?.role === "doctor" ? "Doctor" : "Patient";
+  const accountInitials = accountName.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("") || "P";
+
   return (
     <>
       <button className={`mobile-sidebar-backdrop ${open ? "open" : ""}`} type="button" aria-label="Close navigation" onClick={onClose} />
@@ -30,7 +36,7 @@ export function PatientSidebar({
             ))}
           </nav>
         </div>
-        <div className="account"><div className="avatar avatar--sidebar">CH</div><div className="account__copy"><strong>Chaiti</strong><span>Caregiver</span></div><button className="icon-button icon-button--quiet" type="button" aria-label="Log out" onClick={onLogout}><Icon name="logout" size={18} /></button></div>
+        <div className="account"><div className="avatar avatar--sidebar">{accountInitials}</div><div className="account__copy"><strong>{accountName}</strong><span>{accountRole}</span></div><button className="icon-button icon-button--quiet" type="button" aria-label="Log out" onClick={onLogout}><Icon name="logout" size={18} /></button></div>
       </aside>
     </>
   );
