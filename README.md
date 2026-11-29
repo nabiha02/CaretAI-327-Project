@@ -2,7 +2,7 @@
 
 ## Clinical Analysis for Responsive Evaluation & Tracking using AI
 
-CARETAI is a CSE327 project focused on collecting patient or caregiver information, organizing relevant evidence, and preparing structured reports for doctors to review. The application currently includes a working frontend demo and a FastAPI backend for conversation and report handling.
+ is a CSE327 project focused on collecting patient or caregiver information, organizing relevant evidence, and preparing structured reports for doctors to review. The application currently includes a working frontend demo and a FastAPI backend for conversation and report handling.
 
 This project is not a diagnosis tool and does not prescribe treatment or medication. AI assistance is used for information collection and summarization support, while the clinician remains responsible for review and decisions.
 
