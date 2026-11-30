@@ -1,59 +1,197 @@
-# CaretAI: Care Plan page
+# CARETAI
 
-Patient portal **Care Plan** page, with the option to upload old prescriptions and test reports (PDF or photo).
+## Clinical Analysis for Responsive Evaluation & Tracking using AI
 
-Stack: React + TypeScript (Vite) · FastAPI (Python 3.10+) · PostgreSQL
+CARETAI is a CSE327 project focused on collecting patient or caregiver information, organizing relevant evidence, and preparing structured reports for doctors to review. The application currently includes a working frontend demo and a FastAPI backend for conversation and report handling.
 
-The page is **read-only for the patient**. The care plan itself is written by the doctor side of the
-project, which is not part of this build. Until that exists, load plans with `seed.py` (see below).
+This project is not a diagnosis tool and does not prescribe treatment or medication. AI assistance is used for information collection and summarization support, while the clinician remains responsible for review and decisions.
 
-## 1. Start PostgreSQL
-```bash
-docker compose up -d
+## 1. Project status
+
+The repository contains a frontend demo app and a backend service that are designed to work together incrementally:
+
+- Frontend: React + TypeScript + Vite + Tailwind CSS
+- Backend: FastAPI + SQLite for local persistence + Supabase migration assets
+- Core flow: patient/caregiver intake, structured questions, evidence capture, and draft report generation
+- Safety goal: preserve patient-reported facts, highlight uncertainty, and keep AI output clearly separate from medical opinion
+
+## 2. Repository structure
+
+```text
+.
+├── .gitattributes
+├── .gitignore
+├── .mise.toml
+├── AGENTS.md
+├── README.md
+├── backend/
+│   ├── .gitignore
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── api/
+│   │   │   ├── __init__.py
+│   │   │   ├── conversations.py
+│   │   │   ├── messages.py
+│   │   │   ├── reports.py
+│   │   │   └── visits.py
+│   │   ├── core/
+│   │   ├── database/
+│   │   │   ├── __init__.py
+│   │   │   └── client.py
+│   │   ├── main.py
+│   │   ├── pipeline/
+│   │   ├── schemas/
+│   │   │   ├── __init__.py
+│   │   │   ├── conversation.py
+│   │   │   ├── message.py
+│   │   │   ├── report.py
+│   │   │   └── visit.py
+│   │   ├── services/
+│   │   │   ├── __init__.py
+│   │   │   ├── conversation.py
+│   │   │   └── storage.py
+│   │   └── __init__.py
+│   ├── requirements.txt
+│   ├── supabase/
+│   │   └── migrations/
+│   └── tests/
+│       └── test_conversation_flow.py
+├── frontend/
+│   ├── index.html
+│   ├── package-lock.json
+│   ├── package.json
+│   ├── src/
+│   │   ├── admin/
+│   │   ├── app/
+│   │   ├── assets/
+│   │   ├── auth/
+│   │   ├── doctor/
+│   │   ├── index.css
+│   │   ├── landing/
+│   │   ├── main.tsx
+│   │   ├── patient/
+│   │   └── vite-env.d.ts
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   └── ...
+├── supabase/
+│   └── migrations/
+│       └── 0001_initial_schema.sql
+└── test.txt
 ```
-No Docker? Create a database named `caretai` in your own PostgreSQL and set `DATABASE_URL`
-(see `backend/.env.example`). Tables are created automatically when the backend starts.
 
-## 2. Backend
-```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
-```
-In a second terminal (same folder, venv active), add a care plan so the page has something to show:
-```bash
-python seed.py                    # sample plan from sample_care_plan.json
-python seed.py my_plan.json       # or your own file, same shape as the sample
-```
-API docs: http://localhost:8000/docs
+## 3. Frontend application
 
-## 3. Frontend
+The frontend is under `frontend/` and uses:
+
+- React 19
+- TypeScript
+- Vite
+- Tailwind CSS v4
+- React Router
+
+Main frontend entry points:
+
+- `frontend/src/main.tsx` — app bootstrap
+- `frontend/src/app/router.tsx` — route setup and role protection
+- `frontend/src/auth/` — sign-in, sign-up, verification, and doctor onboarding
+- `frontend/src/patient/` — patient/caregiver flows
+- `frontend/src/doctor/` — doctor dashboard and review screens
+- `frontend/src/admin/` — admin/demo verification workflows
+- `frontend/src/landing/` — public landing page
+
+## 4. Backend service
+
+The backend is under `backend/` and is built with FastAPI.
+
+Key files:
+
+- `backend/app/main.py` — API startup and CORS configuration
+- `backend/app/api/conversations.py` — intake session flow
+- `backend/app/api/messages.py` — message storage endpoints
+- `backend/app/api/reports.py` — report listing and update endpoints
+- `backend/app/api/visits.py` — visit and confirmation endpoints
+- `backend/app/services/conversation.py` — structured intake and draft-generation logic
+- `backend/app/database/client.py` — database connection logic
+- `backend/app/schemas/` — request and response models
+- `backend/tests/test_conversation_flow.py` — end-to-end API tests
+
+The app currently uses SQLite as the local persistence layer and accepts a database path via the `CARETAI_DB_PATH` environment variable when needed.
+
+## 5. Local setup
+
+### Prerequisites
+
+- Node.js 22 (the repository pins this in `.mise.toml`)
+- npm (the project includes `frontend/package-lock.json`)
+- Python environment for the backend
+- Git
+
+### Frontend
+
+From the repository root:
+
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open http://localhost:5173
 
-## What the page does
-- Shows the patient's latest care plan: medications (morning / noon / night), diet & food,
-  recommended tests, doctor's instructions and follow-up date
-- Download Care Plan: print / save as PDF, or a text file
-- **My records**: upload an *old prescription* or a *test report* as PDF, JPG, PNG or WEBP (up to 10 MB);
-  view, download or remove files later
+The Vite server is configured for host `0.0.0.0` and port `8443` in `frontend/vite.config.ts`.
 
-## API
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/api/care-plan?patient=name` | latest care plan (newest overall if `patient` is empty) |
-| POST | `/api/uploads` | upload a record (multipart: `patient`, `kind` = `prescription` or `test_report`, `file`) |
-| GET | `/api/uploads?patient=name` | list a patient's records |
-| GET | `/api/uploads/{id}/file` | download a record (`?inline=true` to open in the browser) |
-| DELETE | `/api/uploads/{id}` | remove a record |
+### Backend
 
-## Before real use
-There is no login yet, and records are identified by patient name and sequential ID, so anyone who can
-reach the API can read them. Add authentication and per-patient access checks before storing real
-medical documents. The sidebar items other than Care Plan, the bell, log-out and
-"Start a Follow-up Visit" are layout only.
+From the repository root:
+
+```bash
+cd backend
+python -m venv .venv
+# Windows
+# .venv\Scripts\activate
+# macOS/Linux
+# source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+API docs are available at:
+
+- `http://localhost:8000/docs`
+
+## 6. Testing and validation
+
+The project includes backend API tests for the conversation flow and draft report behavior:
+
+```bash
+cd backend
+python -m unittest discover -s tests -p "test_*.py"
+```
+
+Frontend validation is done through the project build scripts:
+
+```bash
+cd frontend
+npm run build
+```
+
+## 7. Security and clinical safety notes
+
+- AI-generated summaries are support tools and should be reviewed by a clinician.
+- The app is not meant to diagnose patients or prescribe medication.
+- Sensitive patient information should remain restricted and only accessible through appropriate roles.
+- Report drafts preserve patient-reported facts and uncertainty instead of inventing clinical conclusions.
+
+## 8. Supabase and database
+
+The repo includes migration assets for database setup:
+
+- `supabase/migrations/0001_initial_schema.sql`
+
+These files are part of the project’s persistence and schema setup work, alongside the local SQLite-based FastAPI demo workflow.
+
+## 9. Notes
+
+- Repository guidance for contributors is in `AGENTS.md`.
+- The build and runtime commands in this README should be run from the correct project directory; the frontend should not be started from the repository root.
+- The project is a working demo and educational implementation, not a production healthcare deployment.
+
