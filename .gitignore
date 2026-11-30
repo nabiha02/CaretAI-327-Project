@@ -1,4 +1,3 @@
-
 node_modules/
 dist/
 build/
@@ -12,5 +11,6 @@ logs/
 *.log
 .claude-replay.*
 .tmp-*
+.DS_Store
 /.plugins/
 /.opencode-skills
