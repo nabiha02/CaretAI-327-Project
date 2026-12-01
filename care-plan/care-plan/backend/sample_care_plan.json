@@ -1,0 +1,18 @@
+{
+  "patient_name": "Ayan Ahmed",
+  "age": 8,
+  "updated_by": "Doctor",
+  "medicines": [
+    { "name": "Medicine A", "unit": "tablet", "morning": 1, "noon": 1, "night": 1, "meal": "After meal", "days": 5 },
+    { "name": "Medicine B", "unit": "spoon", "morning": 1, "noon": 1, "night": 0, "meal": "Any time", "days": 7 }
+  ],
+  "diet": [
+    { "name": "Milk", "note": "Include as recommended.", "morning": 0, "noon": 1, "night": 1 },
+    { "name": "Fruit", "note": "Include fresh fruit in the daily routine.", "morning": 1, "noon": 0, "night": 1 }
+  ],
+  "tests": [
+    { "name": "CBC", "note": "Complete the test and share the report during the follow-up." },
+    { "name": "Blood Sugar", "note": "Follow the test instructions provided by your doctor." }
+  ],
+  "notes": "Continue following the recommended routine and monitor the reported symptoms. Bring any relevant test reports to the follow-up."
+}
