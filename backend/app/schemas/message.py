@@ -1,11 +1,11 @@
 """Pydantic schemas for patient messages."""
 
-from typing import Optional, List
+from uuid import UUID
 from pydantic import BaseModel, Field
 
 
 class MessageBase(BaseModel):
-    visit_id: int = Field(..., gt=0)
+    visit_id: UUID
     author: str = Field(..., pattern="^(CARETAI|Patient|Caregiver|Doctor)$")
     text: str = Field(..., min_length=1)
 
@@ -15,15 +15,15 @@ class MessageCreate(MessageBase):
 
 
 class MessageResponse(MessageBase):
-    id: int
+    id: UUID
     created_at: str
 
     model_config = {"from_attributes": True}
 
 
 class MessageListItem(BaseModel):
-    id: int
-    visit_id: int
+    id: UUID
+    visit_id: UUID
     author: str
     text: str
     created_at: str

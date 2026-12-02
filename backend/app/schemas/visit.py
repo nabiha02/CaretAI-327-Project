@@ -1,13 +1,16 @@
 """Pydantic schemas for patient visits."""
 
-from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Any
+from uuid import UUID
 from pydantic import BaseModel, Field
 
 
 class ReportedInfo(BaseModel):
     label: str = Field(..., min_length=1)
     value: str = Field(..., min_length=1)
+    question_id: Optional[str] = None
+    status: Optional[str] = None
+    source_message_id: Optional[str] = None
 
 
 class ReviewStatus(BaseModel):
@@ -61,6 +64,7 @@ class VisitBase(BaseModel):
     review: ReviewStatus
     recommendations: Optional[Recommendations] = None
     followup: Optional[FollowUp] = None
+    follow_up_of: Optional[UUID] = None
 
 
 class VisitConfirmation(BaseModel):
@@ -72,13 +76,14 @@ class VisitCreate(VisitBase):
 
 
 class VisitResponse(VisitBase):
-    id: int
+    id: UUID
+    clinicalFacts: Optional[dict[str, Any]] = None
 
     model_config = {"from_attributes": True}
 
 
 class VisitListItem(BaseModel):
-    id: int
+    id: UUID
     date: str
     mode: str
     language: str
