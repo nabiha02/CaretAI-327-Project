@@ -29,6 +29,20 @@ import type {
   VisitRecord,
 } from "../types";
 
+// Session-local lifecycle diagnostics contain only fixed event names and times,
+// never transcripts, visit IDs, account details, or exception messages.
+const VOICE_TRACE_KEY = "caretai.voice.lifecycle";
+function traceVoice(event: string) {
+  try {
+    const previous: unknown = JSON.parse(window.sessionStorage.getItem(VOICE_TRACE_KEY) || "[]");
+    const events = Array.isArray(previous) ? previous.slice(-79) : [];
+    events.push({ event, at: Date.now() });
+    window.sessionStorage.setItem(VOICE_TRACE_KEY, JSON.stringify(events));
+  } catch { /* Diagnostics must never interrupt a consultation. */ }
+}
+
+type VoiceStopReason = "new-consultation" | "recognition-start-failed" | "recognition-error" | "recognition-restart-failed" | "recognition-unavailable" | "microphone-failed" | "review" | "finish" | "leave" | "user-ended";
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const readVisitUuid = (value: string | null): string | null => value && UUID_PATTERN.test(value) ? value : null;
 
@@ -172,6 +186,12 @@ export default function App() {
   const [consultationLanguage, setConsultationLanguage] = useState<"English" | "বাংলা">("বাংলা");
   const [voicePermission, setVoicePermission] = useState<"idle" | "requesting" | "granted" | "denied">("idle");
   const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceEditing, setVoiceEditing] = useState(false);
+  const [voiceSaveUncertain, setVoiceSaveUncertain] = useState(false);
+  const [speechVoices, setSpeechVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceChoice, setVoiceChoice] = useState("");
+  const [speechRate, setSpeechRate] = useState(0.9);
   const [visitSaved, setVisitSaved] = useState(false);
   const [savedVisitLanguage, setSavedVisitLanguage] = useState<"en" | "bn" | null>(null);
   const [reviewInformation, setReviewInformation] = useState<ReviewInformation>({
@@ -215,6 +235,27 @@ export default function App() {
   const [previousContextExpanded, setPreviousContextExpanded] = useState(true);
   const voiceStream = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const voiceSessionRef = useRef(false);
+  const voiceEditingRef = useRef(false);
+  const voiceTranscriptRef = useRef("");
+  const voiceSilenceTimerRef = useRef<number | null>(null);
+  const voiceFinalizeTimerRef = useRef<number | null>(null);
+  const voiceFinalizingRef = useRef(false);
+  const voiceListeningRef = useRef(false);
+  const voiceSpeechActiveRef = useRef(false);
+  const voiceEndCandidateRef = useRef(false);
+  const voiceHasFinalRef = useRef(false);
+  const voiceRecognitionFailuresRef = useRef(0);
+  const playbackEpochRef = useRef(0);
+
+  useEffect(() => {
+    if (!("speechSynthesis" in window)) return;
+    const synthesis = window.speechSynthesis;
+    const loadVoices = () => setSpeechVoices(synthesis.getVoices());
+    loadVoices();
+    synthesis.addEventListener("voiceschanged", loadVoices);
+    return () => synthesis.removeEventListener("voiceschanged", loadVoices);
+  }, []);
 
   const activeNav = location.pathname.startsWith("/patient/settings")
     ? "Settings"
@@ -322,6 +363,7 @@ export default function App() {
         setActiveVisit(detail.visit);
         setConversationProgress(detail.progress);
         setChatMessages(detail.messages.map((message) => ({ author: message.author, text: message.text })));
+        setVoiceResponse([...detail.messages].reverse().find((message) => message.author === "CARETAI")?.text ?? "");
         setVoiceTranscriptHistory(detail.messages.filter((message) => message.author !== "CARETAI").map((message) => message.text));
         setConsultationMode(detail.visit.mode);
         setConsultationLanguage(detail.visit.language);
@@ -554,8 +596,19 @@ export default function App() {
   const startConsultation = (mode: "Chat" | "Voice") => {
     setConsultationMode(mode);
     setConsultationInProgress(true);
-    setVoiceCallActive(false);
+    stopVoiceCall("new-consultation");
     setVoicePermission("idle");
+    voiceEditingRef.current = false;
+    setVoiceEditing(false);
+    voiceTranscriptRef.current = "";
+    setVoiceSaveUncertain(false);
+    if (followupParentId && mode === "Voice") {
+      setVoiceTranscript("");
+      setVoiceTranscriptHistory([]);
+      setVoiceResponse(consultationLanguage === "বাংলা" ? "আগের ভিজিটের পর থেকে কী পরিবর্তন হয়েছে?" : "What has changed since your last visit?");
+      navigate("/patient/follow-up/voice");
+      return;
+    }
     if (!followupParentId) {
       activeVisitIdRef.current = null;
       setActiveVisitId(null);
@@ -621,23 +674,90 @@ export default function App() {
 
   const languageCode = consultationLanguage === "বাংলা" ? "bn" : "en";
 
+  const clearVoiceSilenceTimer = () => {
+    if (voiceSilenceTimerRef.current !== null) window.clearTimeout(voiceSilenceTimerRef.current);
+    voiceSilenceTimerRef.current = null;
+  };
+
+  const clearVoiceFinalizeTimer = () => {
+    if (voiceFinalizeTimerRef.current !== null) window.clearTimeout(voiceFinalizeTimerRef.current);
+    voiceFinalizeTimerRef.current = null;
+  };
+
+  const completeVoiceFinalization = (language: "English" | "বাংলা") => {
+    if (!voiceFinalizingRef.current || !voiceSessionRef.current) return;
+    voiceFinalizingRef.current = false;
+    clearVoiceFinalizeTimer();
+    const text = voiceTranscriptRef.current.trim();
+    if (!text) return;
+    voiceEditingRef.current = true;
+    pauseRecognition();
+    // Some browsers stop without producing a final result. Preserve and send
+    // the latest words instead of silently stalling the call.
+    void persistPatientMessage(text, "Voice", language);
+  };
+
+  const pauseRecognition = () => {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    voiceListeningRef.current = false;
+    setVoiceListening(false);
+    voiceSpeechActiveRef.current = false;
+    if (!recognition) return;
+    recognition.onstart = recognition.onend = recognition.onspeechstart = recognition.onspeechend = recognition.onsoundstart = recognition.onsoundend = recognition.onresult = recognition.onerror = null;
+    try { recognition.stop(); } catch { /* Already stopped. */ }
+  };
+
   const speakResponse = (text: string, language: "English" | "বাংলা" = consultationLanguage) => {
+    const epoch = ++playbackEpochRef.current;
+    clearVoiceSilenceTimer();
+    pauseRecognition();
+    const resume = () => {
+      if (epoch !== playbackEpochRef.current || !voiceSessionRef.current || voiceEditingRef.current) return;
+      try { startSpeechRecognition(language); } catch {
+        stopVoiceCall("recognition-start-failed");
+        voiceEditingRef.current = true;
+        setVoiceEditing(true);
+        notify("Listening could not start. You can correct and send the answer, or use chat.");
+      }
+    };
     if (!("speechSynthesis" in window)) {
-      notify("Voice output is not supported by this browser");
+      notify("Voice playback is unavailable; read the question on screen.");
+      resume();
       return;
     }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = language === "বাংলা" ? "bn-BD" : "en-US";
+    utterance.rate = speechRate;
     const voices = window.speechSynthesis.getVoices();
-    const matchingVoice = voices.find((voice) => voice.lang.toLowerCase().startsWith(language === "বাংলা" ? "bn" : "en"));
-    if (matchingVoice) utterance.voice = matchingVoice;
-    window.speechSynthesis.speak(utterance);
+    const prefix = language === "বাংলা" ? "bn" : "en";
+    const matching = voices.filter((voice) => voice.lang.toLowerCase().split("-")[0] === prefix);
+    const selected = matching.find((voice) => voice.voiceURI === voiceChoice)
+      ?? matching.find((voice) => voice.lang.toLowerCase() === utterance.lang.toLowerCase())
+      ?? matching[0];
+    if (!selected) {
+      notify(language === "বাংলা" ? "বাংলা ভয়েস পাওয়া যায়নি; প্রশ্নটি পড়ুন।" : "No English voice is available; read the question on screen.");
+      resume();
+      return;
+    }
+    utterance.voice = selected;
+    utterance.onend = resume;
+    utterance.onerror = () => {
+      if (epoch !== playbackEpochRef.current) return;
+      notify("Voice playback failed; read the question on screen.");
+      resume();
+    };
+    try { window.speechSynthesis.speak(utterance); } catch {
+      notify("Voice playback failed; read the question on screen.");
+      resume();
+    }
   };
 
   const persistPatientMessage = async (text: string, mode: "Chat" | "Voice" = consultationMode, language: "English" | "বাংলা" = consultationLanguage) => {
     if (followupParentId || conversationStarting.current) return;
     conversationStarting.current = true;
+    if (mode === "Voice") traceVoice(activeVisitIdRef.current ? "submit-next" : "submit-first");
     setAssistantThinking(true);
     if (mode === "Voice") {
       setVoiceResponse(language === "বাংলা" ? "আপনার উত্তরটি পর্যালোচনা করা হচ্ছে…" : "Considering your reply…");
@@ -650,6 +770,7 @@ export default function App() {
           language,
           reporter: user?.role === "caregiver" ? "Caregiver" : "Patient",
         });
+        if (mode === "Voice") traceVoice("submit-first-succeeded");
         const visitId = started.visit.id;
         activeVisitIdRef.current = visitId;
         setActiveVisitId(visitId);
@@ -657,13 +778,21 @@ export default function App() {
         setConversationProgress(started.progress);
         setChatMessages(started.messages.map((message) => ({ author: message.author, text: message.text })));
         const assistantText = started.next_question ?? started.messages[started.messages.length - 1]?.text ?? "";
+        if (mode === "Voice") {
+          voiceTranscriptRef.current = "";
+          setVoiceTranscript("");
+          setVoiceTranscriptHistory((current) => [...current, text]);
+          voiceEditingRef.current = false;
+          setVoiceEditing(false);
+          setVoiceSaveUncertain(false);
+        }
         setVoiceResponse(assistantText);
         setSavedVisitLanguage(language === "বাংলা" ? "bn" : "en");
         if (started.progress.completed || started.progress.stopped_for_safety) {
           transitionToPatientReview(visitId, started.visit, started.progress);
         } else {
           navigate(`${location.pathname}?visitId=${visitId}`, { replace: true });
-          if (mode === "Voice" && started.next_question) speakResponse(started.next_question, language);
+          if (mode === "Voice" && started.next_question && voiceSessionRef.current) speakResponse(started.next_question, language);
         }
         void listVisits().then((visits) => {
           setSavedVisits(visits);
@@ -672,6 +801,7 @@ export default function App() {
         }).catch(() => {});
       } else {
         const result = await sendConversationMessage(activeVisitIdRef.current, text);
+        if (mode === "Voice") traceVoice("submit-next-succeeded");
         setActiveVisit(result.visit);
         setConversationProgress(result.progress);
         setChatMessages((current) => [
@@ -679,10 +809,18 @@ export default function App() {
           { author: result.message.author, text: result.message.text },
           { author: result.assistant_message.author, text: result.assistant_message.text },
         ]);
+        if (mode === "Voice") {
+          voiceTranscriptRef.current = "";
+          setVoiceTranscript("");
+          setVoiceTranscriptHistory((current) => [...current, text]);
+          voiceEditingRef.current = false;
+          setVoiceEditing(false);
+          setVoiceSaveUncertain(false);
+        }
         setVoiceResponse(result.assistant_message.text);
         if (result.progress.completed || result.progress.stopped_for_safety) {
           transitionToPatientReview(activeVisitIdRef.current, result.visit, result.progress);
-        } else if (mode === "Voice") {
+        } else if (mode === "Voice" && voiceSessionRef.current) {
           speakResponse(result.assistant_message.text, language);
         }
         void listVisits().then(setSavedVisits).catch(() => {});
@@ -690,12 +828,57 @@ export default function App() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not save this response.";
       if (mode === "Chat") setChatDraft(text);
+      if (mode === "Voice") {
+        traceVoice("submit-failed");
+        voiceEditingRef.current = true;
+        setVoiceEditing(true);
+        setVoiceSaveUncertain(true);
+      }
       setVisitApiError(message);
       notify(message);
     } finally {
       conversationStarting.current = false;
       setAssistantThinking(false);
     }
+  };
+
+  const scheduleVoiceTurn = (language: "English" | "বাংলা") => {
+    clearVoiceSilenceTimer();
+    if (!voiceSessionRef.current || voiceEditingRef.current || voiceFinalizingRef.current || !voiceEndCandidateRef.current || !voiceTranscriptRef.current.trim() || followupParentId) return;
+    voiceSilenceTimerRef.current = window.setTimeout(() => {
+      voiceSilenceTimerRef.current = null;
+      traceVoice("silence-expired");
+      if (!voiceSessionRef.current || voiceEditingRef.current || !voiceEndCandidateRef.current) {
+        traceVoice("silence-skipped");
+        return;
+      }
+      // A response already being saved is not a reason to lose this turn.
+      if (conversationStarting.current) {
+        scheduleVoiceTurn(language);
+        return;
+      }
+      const text = voiceTranscriptRef.current.trim();
+      if (!text) return;
+      if (!voiceHasFinalRef.current) {
+        const recognition = recognitionRef.current;
+        if (!recognition) {
+          // Do not silently abandon words if the browser has stopped listening.
+          voiceEditingRef.current = true;
+          setVoiceEditing(true);
+          notify(language === "বাংলা" ? "কথাগুলো যাচাই করে উত্তর পাঠান।" : "Review your words and send the answer.");
+          return;
+        }
+        // Ask the browser to flush its interim result instead of waiting forever.
+        voiceFinalizingRef.current = true;
+        traceVoice("request-final-result");
+        voiceFinalizeTimerRef.current = window.setTimeout(() => completeVoiceFinalization(language), 5000);
+        try { recognition.stop(); } catch { completeVoiceFinalization(language); }
+        return;
+      }
+      voiceEditingRef.current = true;
+      pauseRecognition();
+      void persistPatientMessage(text, "Voice", language);
+    }, 6000);
   };
 
   const startSpeechRecognition = (language: "English" | "বাংলা") => {
@@ -708,70 +891,199 @@ export default function App() {
       notify("Speech recognition is not supported by this browser");
       return false;
     }
-    if (recognitionRef.current) {
-      recognitionRef.current.onerror = null;
-      recognitionRef.current.stop();
+    pauseRecognition();
+    const base = voiceTranscriptRef.current.trim();
+    const baseWasFinal = !base || voiceHasFinalRef.current;
+    if (!base) {
+      voiceHasFinalRef.current = false;
+      voiceEndCandidateRef.current = false;
     }
     const recognition = new Recognition();
     recognition.lang = language === "বাংলা" ? "bn-BD" : "en-US";
     recognition.continuous = true;
     recognition.interimResults = true;
+    recognition.onstart = () => {
+      if (recognitionRef.current !== recognition) return;
+      voiceListeningRef.current = true;
+      traceVoice("recognition-started");
+      setVoiceListening(true);
+      // Resume an already-detected pause only if its timer expired during a restart.
+      if (voiceSilenceTimerRef.current === null && voiceEndCandidateRef.current) scheduleVoiceTurn(language);
+    };
+    // Background sound is not necessarily speech. Do not cancel or restart
+    // the turn timer for sound events; speech and recognition results do that.
+    recognition.onspeechstart = () => {
+      if (recognitionRef.current !== recognition) return;
+      voiceSpeechActiveRef.current = true;
+      voiceEndCandidateRef.current = false;
+      voiceHasFinalRef.current = false;
+      voiceFinalizingRef.current = false;
+      clearVoiceFinalizeTimer();
+      clearVoiceSilenceTimer();
+    };
+    recognition.onspeechend = () => {
+      if (recognitionRef.current !== recognition) return;
+      voiceSpeechActiveRef.current = false;
+      voiceEndCandidateRef.current = true;
+      scheduleVoiceTurn(language);
+    };
     recognition.onresult = (event) => {
-      let transcript = "";
-      let hasFinalResult = false;
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        transcript += event.results[index][0].transcript;
-        hasFinalResult ||= event.results[index].isFinal;
+      if (recognitionRef.current !== recognition || voiceEditingRef.current) return;
+      const parts: string[] = [];
+      let allFinal = event.results.length > 0;
+      for (let index = 0; index < event.results.length; index += 1) {
+        const part = event.results[index][0].transcript.trim();
+        if (part) parts.push(part);
+        allFinal &&= event.results[index].isFinal;
       }
-      if (transcript.trim()) setVoiceTranscript(transcript.trim());
-      if (hasFinalResult && transcript.trim()) {
-        setVoiceTranscriptHistory((current) => [...current, transcript.trim()]);
-        if (!followupParentId) {
-          void persistPatientMessage(transcript.trim(), "Voice", language);
-        } else {
-          const response = language === "বাংলা"
-            ? "ধন্যবাদ। আগের নির্দেশনা অনুসরণ করা হয়েছিল কি, এবং নতুন কোনো সমস্যা হয়েছে?"
-            : "Thank you. Were the previous instructions followed, and is there anything new?";
-          setVoiceResponse(response);
-          speakResponse(response, language);
+      const transcript = [base, ...parts].filter(Boolean).join(" ");
+      const isFinal = allFinal && baseWasFinal;
+      const changed = transcript !== voiceTranscriptRef.current || isFinal !== voiceHasFinalRef.current;
+      voiceTranscriptRef.current = transcript;
+      voiceHasFinalRef.current = isFinal;
+      traceVoice(allFinal ? "recognition-final" : "recognition-interim");
+      voiceRecognitionFailuresRef.current = 0;
+      setVoiceTranscript(transcript);
+      if (voiceFinalizingRef.current) return;
+      // Some engines repeat an unchanged interim result even after speech ends.
+      // Only new words or finalization should restart the quiet period.
+      const hadEndCandidate = voiceEndCandidateRef.current;
+      voiceEndCandidateRef.current = Boolean(transcript.trim());
+      if (!voiceEndCandidateRef.current) clearVoiceSilenceTimer();
+      else if (changed || !hadEndCandidate || voiceSilenceTimerRef.current === null) scheduleVoiceTurn(language);
+    };
+    recognition.onerror = (event) => {
+      if (recognitionRef.current !== recognition) return;
+      const errorCode = ["no-speech", "aborted", "network", "not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"].includes(event.error) ? event.error : "other";
+      traceVoice(`recognition-error:${errorCode}`);
+      voiceListeningRef.current = false;
+      setVoiceListening(false);
+      if (voiceFinalizingRef.current) {
+        if (event.error !== "aborted" && event.error !== "no-speech") completeVoiceFinalization(language);
+        return;
+      }
+      if (event.error === "no-speech") return;
+      if ((event.error === "aborted" || event.error === "network") && voiceRecognitionFailuresRef.current < 2) {
+        voiceRecognitionFailuresRef.current += 1;
+        return; // onend restarts recognition without replaying the question.
+      }
+      stopVoiceCall("recognition-error");
+      voiceEditingRef.current = true;
+      setVoiceEditing(true);
+      notify(language === "বাংলা" ? "শোনা বন্ধ হয়েছে। কথাগুলো যাচাই করুন বা চ্যাট ব্যবহার করুন।" : "Listening stopped. Check your words or use chat.");
+    };
+    recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
+      traceVoice("recognition-ended");
+      voiceListeningRef.current = false;
+      setVoiceListening(false);
+      voiceSpeechActiveRef.current = false;
+      if (voiceFinalizingRef.current) {
+        completeVoiceFinalization(language);
+        return;
+      }
+      if (voiceTranscriptRef.current.trim() && !voiceHasFinalRef.current) voiceEndCandidateRef.current = true;
+      // Recognizer shutdown alone is not evidence that the answer is complete.
+      if (voiceSessionRef.current && !voiceEditingRef.current) {
+        try { startSpeechRecognition(language); } catch {
+          stopVoiceCall("recognition-restart-failed");
+          voiceEditingRef.current = true;
+          setVoiceEditing(true);
+          notify("Listening stopped. Check your words or use chat.");
         }
       }
     };
-    recognition.onerror = () => setVoicePermission("denied");
     recognitionRef.current = recognition;
     recognition.start();
     return true;
   };
 
-  const requestMicrophone = async () => {
-    setVoicePermission("requesting");
-    try {
-      voiceStream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
-      setVoicePermission("granted");
-      const recognitionStarted = startSpeechRecognition(consultationLanguage);
-      setVoiceCallActive(recognitionStarted);
-      if (!recognitionStarted) {
-        voiceStream.current.getTracks().forEach((track) => track.stop());
-        voiceStream.current = null;
-        return;
-      }
-      const greeting = followupParentId
-        ? (consultationLanguage === "বাংলা" ? "আগের ভিজিটের পর থেকে কাশি কি ভালো হয়েছে, খারাপ হয়েছে, নাকি একই আছে?" : "Since the previous visit, is the cough better, worse, or about the same?")
-        : consultationLanguage === "বাংলা" ? "আপনার কী সমস্যা হচ্ছে?" : "What problem are you experiencing?";
-      setVoiceResponse(greeting);
-      speakResponse(greeting);
-    } catch {
-      setVoicePermission("denied");
-      setVoiceCallActive(false);
+  const resumeVoiceTurn = () => {
+    if (!voiceSessionRef.current || voiceSaveUncertain || conversationStarting.current) return;
+    voiceEditingRef.current = false;
+    setVoiceEditing(false);
+    try { startSpeechRecognition(consultationLanguage); } catch {
+      stopVoiceCall("recognition-restart-failed");
+      voiceEditingRef.current = true;
+      setVoiceEditing(true);
+      notify("Listening could not restart. Correct the answer or use chat.");
     }
   };
 
-  const stopVoiceCall = () => {
-    if (recognitionRef.current) {
-      recognitionRef.current.onerror = null;
-      recognitionRef.current.stop();
+  const reviewVoiceTurn = () => {
+    if (!voiceTranscriptRef.current.trim() || conversationStarting.current) return;
+    clearVoiceSilenceTimer();
+    clearVoiceFinalizeTimer();
+    voiceFinalizingRef.current = false;
+    voiceEditingRef.current = true;
+    setVoiceEditing(true);
+    pauseRecognition();
+  };
+
+  const sendVoiceTurn = () => {
+    const text = voiceTranscriptRef.current.trim();
+    if (!text || conversationStarting.current || voiceSaveUncertain || followupParentId) return;
+    void persistPatientMessage(text, "Voice", consultationLanguage);
+  };
+
+  const requestMicrophone = async () => {
+    traceVoice("start-requested");
+    setVoicePermission("requesting");
+    try {
+      voiceStream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      traceVoice("microphone-request-failed");
+      stopVoiceCall("microphone-failed");
+      setVoicePermission("denied");
+      return;
     }
-    recognitionRef.current = null;
+    setVoicePermission("granted");
+    const speechWindow = window as typeof window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
+    if (!speechWindow.SpeechRecognition && !speechWindow.webkitSpeechRecognition) {
+      stopVoiceCall("recognition-unavailable");
+      voiceEditingRef.current = true;
+      setVoiceEditing(true);
+      notify("Speech recognition is unavailable. Type your answer or use chat.");
+      return;
+    }
+    voiceSessionRef.current = true;
+    voiceRecognitionFailuresRef.current = 0;
+    voiceEditingRef.current = false;
+    setVoiceEditing(false);
+    setVoiceCallActive(true);
+    traceVoice("session-opened");
+    try {
+      if (voiceTranscriptRef.current.trim()) {
+        // Keep an interrupted answer eligible for submission even if the
+        // speaker has already finished and produces no new recognition event.
+        voiceEndCandidateRef.current = true;
+        startSpeechRecognition(consultationLanguage);
+      } else {
+        const greeting = voiceResponse || (consultationLanguage === "বাংলা" ? "আপনার কী সমস্যা হচ্ছে?" : "What problem are you experiencing?");
+        setVoiceResponse(greeting);
+        speakResponse(greeting);
+      }
+    } catch {
+      // A speech-engine failure is not a microphone permission failure.
+      stopVoiceCall("recognition-start-failed");
+      voiceEditingRef.current = true;
+      setVoiceEditing(true);
+      notify(consultationLanguage === "বাংলা" ? "ভয়েস শোনা শুরু হয়নি। কথাগুলো নিচে রাখা আছে।" : "Listening could not start. Your words are kept below.");
+    }
+  };
+
+  const stopVoiceCall = (reason: VoiceStopReason) => {
+    traceVoice(`session-stopped:${reason}`);
+    voiceSessionRef.current = false;
+    clearVoiceSilenceTimer();
+    clearVoiceFinalizeTimer();
+    voiceFinalizingRef.current = false;
+    voiceListeningRef.current = false;
+    voiceSpeechActiveRef.current = false;
+    voiceEndCandidateRef.current = false;
+    ++playbackEpochRef.current;
+    pauseRecognition();
     window.speechSynthesis?.cancel();
     voiceStream.current?.getTracks().forEach((track) => track.stop());
     voiceStream.current = null;
@@ -782,7 +1094,7 @@ export default function App() {
     reviewTransitionInProgress.current = true;
     confirmationTransitionStarted.current = performance.now();
     setReviewTransitioning(true);
-    stopVoiceCall();
+    stopVoiceCall("review");
     setActiveVisitId(visitId);
     activeVisitIdRef.current = visitId;
     setActiveVisit(visit);
@@ -798,13 +1110,17 @@ export default function App() {
 
   const finishConsultation = () => {
     if (reviewTransitionInProgress.current) return;
+    if (voiceTranscriptRef.current.trim() || voiceSaveUncertain || conversationStarting.current) {
+      notify(consultationLanguage === "বাংলা" ? "উত্তর প্রক্রিয়া শেষ হওয়ার জন্য অপেক্ষা করুন বা সংরক্ষণের সমস্যা সমাধান করুন।" : "Wait for your answer to be processed or resolve the save error before finishing.");
+      return;
+    }
     if (!followupParentId && !conversationProgress.completed && !conversationProgress.stopped_for_safety) {
       notify(consultationLanguage === "বাংলা"
         ? "সাক্ষাৎকার সম্পূর্ণ করতে CARETAI-এর শেষ প্রশ্নের উত্তর দিন।"
         : "Please answer CARETAI’s final question before moving to confirmation.");
       return;
     }
-    stopVoiceCall();
+    stopVoiceCall("finish");
     if (!followupParentId) {
       const visitId = activeVisitIdRef.current;
       if (!visitId) {
@@ -919,14 +1235,13 @@ export default function App() {
     notify(`Language changed to ${language}`);
     const nextQuestion = followupParentId
       ? (language === "বাংলা" ? "আগের ভিজিটের পর থেকে কী পরিবর্তন হয়েছে?" : "What has changed since the previous visit?")
-      : language === "বাংলা" ? "কাশি কতদিন ধরে হচ্ছে?" : "How long has the cough been present?";
+      : language === "বাংলা" ? "আপনার কী সমস্যা হচ্ছে?" : "What problem are you experiencing?";
     if (followupParentId && location.pathname === "/patient/follow-up/chat") {
       setChatMessages((current) => [...current, { author: "CARETAI", text: nextQuestion }]);
     }
-    if (followupParentId && location.pathname === "/patient/follow-up/voice" && voiceCallActive) {
-      startSpeechRecognition(language);
+    if (location.pathname === "/patient/visit/voice" || location.pathname === "/patient/follow-up/voice") {
       setVoiceResponse(nextQuestion);
-      speakResponse(nextQuestion, language);
+      if (voiceCallActive && !voiceEditingRef.current) speakResponse(nextQuestion, language);
     }
   };
 
@@ -1695,15 +2010,34 @@ export default function App() {
               ) : isVoice ? (
                 <section className="voice-consultation-layout">
                   <div className="connected-card voice-call-panel">
-                    <div className="consultation-toolbar"><div><strong>{isBangla ? "বাংলা · Voice Consultation" : "English · Voice Consultation"}</strong><span>{voiceCallActive ? (isBangla ? "শোনা হচ্ছে" : "Listening now") : (isBangla ? "মাইক্রোফোনের অনুমতি প্রয়োজন" : "Microphone access required")}</span></div><div className="consultation-language">{(["English", "বাংলা"] as const).map((language) => <button className={consultationLanguage === language ? "active" : ""} type="button" key={language} onClick={() => changeConsultationLanguage(language)}>{language}</button>)}</div></div>
+                    <div className="consultation-toolbar"><div><strong>{isBangla ? "বাংলা · Voice Consultation" : "English · Voice Consultation"}</strong><span>{voiceListening ? (isBangla ? "শোনা হচ্ছে" : "Listening now") : assistantThinking ? (isBangla ? "উত্তর প্রক্রিয়া হচ্ছে" : "Processing your answer") : voiceEditing ? (isBangla ? "ভয়েস সংযোগ বন্ধ হয়েছে" : "Voice interrupted") : voiceCallActive ? (isBangla ? "শোনার প্রস্তুতি চলছে" : "Preparing to listen") : voicePermission === "granted" ? (isBangla ? "কল বন্ধ" : "Call ended") : (isBangla ? "মাইক্রোফোনের অনুমতি প্রয়োজন" : "Microphone access required")}</span></div><div className="consultation-language">{(["English", "বাংলা"] as const).map((language) => <button className={consultationLanguage === language ? "active" : ""} type="button" key={language} onClick={() => changeConsultationLanguage(language)}>{language}</button>)}</div></div>
                     <div className={`voice-orb ${voiceCallActive ? "voice-orb--active" : ""}`}><Icon name="mic" size={28} /></div>
-                    <strong className="voice-call-status">{voiceCallActive ? (isBangla ? "চলমান কথোপকথন শোনা হচ্ছে…" : `Listening to ${accountName}…`) : voicePermission === "denied" ? (isBangla ? "মাইক্রোফোনের অনুমতি পাওয়া যায়নি" : "Microphone permission was not granted") : (isBangla ? "শুরু করার জন্য প্রস্তুত" : "Ready to begin")}</strong>
+                    <strong className="voice-call-status">{voiceListening ? (isBangla ? "চলমান কথোপকথন শোনা হচ্ছে…" : `Listening to ${accountName}…`) : assistantThinking ? (isBangla ? "উত্তর প্রক্রিয়া হচ্ছে…" : "Processing your answer…") : voiceEditing ? (isBangla ? "ভয়েস সংযোগ বন্ধ হয়েছে" : "Voice interrupted") : voiceCallActive ? (isBangla ? "শোনার প্রস্তুতি চলছে…" : "Preparing to listen…") : voicePermission === "denied" ? (isBangla ? "মাইক্রোফোনের অনুমতি পাওয়া যায়নি" : "Microphone permission was not granted") : (isBangla ? "শুরু করার জন্য প্রস্তুত" : "Ready to begin")}</strong>
                     <p className="voice-current-question">“{voiceResponse}”</p>
+                    <div className="voice-preferences">
+                      <label htmlFor="voice-choice">{isBangla ? "কণ্ঠ" : "Voice"}</label>
+                      <select id="voice-choice" value={speechVoices.some((voice) => voice.voiceURI === voiceChoice && voice.lang.toLowerCase().split("-")[0] === (isBangla ? "bn" : "en")) ? voiceChoice : ""} onChange={(event) => setVoiceChoice(event.target.value)}>
+                        <option value="">{isBangla ? "স্বয়ংক্রিয় নির্বাচন" : "Automatic selection"}</option>
+                        {speechVoices.filter((voice) => voice.lang.toLowerCase().split("-")[0] === (isBangla ? "bn" : "en")).map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}
+                      </select>
+                      <label htmlFor="voice-speed">{isBangla ? "কথার গতি" : "Speaking speed"}</label>
+                      <select id="voice-speed" value={speechRate} onChange={(event) => setSpeechRate(Number(event.target.value))}>
+                        <option value={0.75}>{isBangla ? "ধীর" : "Slow"}</option><option value={0.9}>{isBangla ? "মাঝারি" : "Moderate"}</option><option value={1}>{isBangla ? "স্বাভাবিক" : "Normal"}</option>
+                      </select>
+                      <Button variant="secondary" disabled={!voiceResponse || assistantThinking} onClick={() => speakResponse(voiceResponse)}>{isBangla ? "প্রশ্নটি আবার শুনুন" : "Replay question"}</Button>
+                    </div>
                     <p>{voicePermission === "denied" ? (isBangla ? "ব্রাউজার সেটিংসে মাইক্রোফোনের অনুমতি দিন, তারপর আবার চেষ্টা করুন।" : "Allow microphone access in your browser settings, then try again.") : (isBangla ? "CARETAI আপনার জানানো তথ্য ডাক্তারের পর্যালোচনার জন্য সংগঠিত করবে।" : "CARETAI will organize the information you report for clinical review.")}</p>
-                    <div className="voice-call-controls">{!voiceCallActive ? <Button onClick={requestMicrophone} disabled={voicePermission === "requesting"}><Icon name="mic" size={15} /> {voicePermission === "requesting" ? (isBangla ? "মাইক্রোফোন চাওয়া হচ্ছে…" : "Requesting Microphone…") : voicePermission === "denied" ? (isBangla ? "আবার চেষ্টা করুন" : "Try Microphone Again") : (isBangla ? "ভয়েস চ্যাট শুরু করুন" : "Start Voice Chat")}</Button> : <button className="end-call-button" type="button" onClick={stopVoiceCall}>{isBangla ? "কল শেষ করুন" : "End Call"}</button>}<Button variant="secondary" disabled={reviewTransitioning} onClick={finishConsultation}>{reviewTransitioning ? "Preparing review…" : isBangla ? "পরামর্শ শেষ করুন" : "Finish Consultation"}</Button></div>
+                    <div className="voice-call-controls">{!voiceCallActive ? <Button onClick={requestMicrophone} disabled={voicePermission === "requesting"}><Icon name="mic" size={15} /> {voicePermission === "requesting" ? (isBangla ? "মাইক্রোফোন চাওয়া হচ্ছে…" : "Requesting Microphone…") : voicePermission === "denied" ? (isBangla ? "আবার চেষ্টা করুন" : "Try Microphone Again") : (isBangla ? "ভয়েস চ্যাট শুরু করুন" : "Start Voice Chat")}</Button> : <button className="end-call-button" type="button" onClick={() => stopVoiceCall("user-ended")}>{isBangla ? "কল শেষ করুন" : "End Call"}</button>}<Button variant="secondary" disabled={reviewTransitioning} onClick={finishConsultation}>{reviewTransitioning ? "Preparing review…" : isBangla ? "পরামর্শ শেষ করুন" : "Finish Consultation"}</Button></div>
                   </div>
                   <div className="voice-information-column">
-                    <section className="connected-card live-transcript-card"><div className="section-title section-title--small">{isBangla ? "লাইভ ট্রান্সক্রিপ্ট" : "Live Transcript"}</div><p><strong>{accountName}:</strong> {voiceTranscript}</p><div className="voice-response-block"><span>{isBangla ? "CARETAI-এর উত্তর" : "CARETAI response"}</span><p>{voiceResponse}</p></div></section>
+                    <section className="connected-card live-transcript-card">
+                      <div className="section-title section-title--small">{isBangla ? "লাইভ ট্রান্সক্রিপ্ট" : "Live Transcript"}</div>
+                      <p role="note">{isBangla ? "জরুরি লক্ষণ থাকলে অপেক্ষা করবেন না; এখনই স্থানীয় জরুরি নম্বরে কল করুন বা জরুরি বিভাগে যান। কথায় ভুল থাকলে পরের উত্তরে ঠিক করে বলুন।" : "For urgent symptoms, do not wait: call your local emergency number or seek emergency care now. If the transcript is wrong, correct it in your next answer."}</p>
+                      {voiceEditing ? <div className="voice-draft"><p role="alert">{voiceCallActive && !voiceSaveUncertain ? (isBangla ? "উত্তরটি যাচাই করে পাঠান।" : "Review your answer before sending.") : (isBangla ? "ভয়েস বা সংরক্ষণে সমস্যা হয়েছে। আপনার কথাগুলো নিচে রাখা আছে।" : "Voice recognition or saving was interrupted. Your words are kept below.")}</p><label htmlFor="voice-draft">{isBangla ? "আপনার উত্তর যাচাই ও সংশোধন করুন" : "Review and correct your answer"}</label><textarea id="voice-draft" rows={4} value={voiceTranscript} disabled={assistantThinking} onChange={(event) => { voiceTranscriptRef.current = event.target.value; setVoiceTranscript(event.target.value); }} /><Button disabled={assistantThinking || !voiceTranscript.trim() || voiceSaveUncertain || Boolean(followupParentId)} onClick={sendVoiceTurn}>{isBangla ? "উত্তর পাঠান" : "Send answer"}</Button>{voiceCallActive && <Button variant="secondary" disabled={assistantThinking || voiceSaveUncertain} onClick={resumeVoiceTurn}>{isBangla ? "আবার বলুন" : "Continue speaking"}</Button>}</div> : <><p><strong>{accountName}:</strong> {voiceTranscript || (isBangla ? "আপনার সময় নিন।" : "Take your time.")}</p><p>{!voiceCallActive && voiceTranscript.trim() ? (isBangla ? "কল বন্ধ। না-পাঠানো কথাগুলো রাখতে আবার ভয়েস চ্যাট শুরু করুন।" : "Call ended. Your unsent words are retained; start voice chat to continue.") : (isBangla ? "কথা শেষ হলে CARETAI স্বয়ংক্রিয়ভাবে উত্তর দেবে।" : "When you finish speaking, CARETAI will respond automatically.")}</p>{voiceCallActive && voiceTranscript.trim() && !assistantThinking && !followupParentId && <Button variant="secondary" onClick={reviewVoiceTurn}>{isBangla ? "উত্তর যাচাই ও পাঠান" : "Review and send answer"}</Button>}</>}
+                      {followupParentId && <p role="alert">{isBangla ? "ফলো-আপ ভয়েস উত্তর সংরক্ষণ বর্তমানে উপলব্ধ নয়; নতুন ভিজিট শুরু করুন।" : "Follow-up voice answers cannot currently be saved; start a new visit."}</p>}
+                      {voiceSaveUncertain && <div role="alert"><p>{isBangla ? "উত্তরটি সংরক্ষিত হয়েছে কি না নিশ্চিত নয়। আবার পাঠানোর আগে সংরক্ষিত কথোপকথন বা ভিজিটের তালিকা দেখুন।" : "It is unclear whether your answer was saved. Check the saved conversation or My Visits before retrying to avoid duplicates."}</p><Button variant="secondary" onClick={() => setVoiceSaveUncertain(false)}>{isBangla ? "যাচাই করেছি; আবার পাঠানোর সুযোগ দিন" : "I checked; allow retry"}</Button></div>}
+                      <div className="voice-response-block"><span>{isBangla ? "CARETAI-এর উত্তর" : "CARETAI response"}</span><p>{voiceResponse}</p></div>
+                    </section>
                     <section className="connected-card voice-extracted-card"><div className="section-title section-title--small">{isFollowup ? (isBangla ? "আজ জানানো হয়েছে" : "Reported Today") : isBangla ? "বর্তমান সংগৃহীত তথ্য" : "Current Reported Information"}</div><div><span>{isBangla ? "সমস্যা" : "Concern"}</span><strong>{isFollowup ? (isBangla ? "কাশি আগের চেয়ে ভালো" : "Cough improved") : activeVisit?.mainConcern || "Waiting for first response"}</strong></div><div><span>{isBangla ? "সময়কাল / ধরণ" : "Timeline / Pattern"}</span><strong>{isFollowup ? (isBangla ? "রাতে কম · ঘুম ভালো" : "Less frequent at night · Sleep improved") : [activeVisit?.onset, activeVisit?.pattern].filter(Boolean).join(" · ") || "Not reported yet"}</strong></div><div className="consultation-progress"><span>Visit progress</span><div><i style={{ width: `${conversationProgress.workflow_percent}%` }} /></div><strong>{conversationProgress.status === "completed" ? "Ready for your review" : conversationProgress.status === "incomplete" ? "Some details remain unknown or unanswered" : "Gathering the details you share"}</strong><small>{conversationProgress.status === "escalated" ? "Stopped for safety; follow the urgent guidance shown." : conversationProgress.status === "incomplete" ? "Some answers could not be established; they are marked for review." : conversationProgress.status === "completed" ? "Your answers are ready for review." : "A few relevant questions may help prepare your draft."}</small></div></section>
                   </div>
                 </section>
@@ -1729,7 +2063,7 @@ export default function App() {
         {consultationBlocker.state === "blocked" && (
           <div className="modal-backdrop">
             <div className="delete-modal consultation-leave-modal" role="dialog" aria-modal="true" aria-labelledby="leave-consultation-title">
-              <span className="delete-modal__icon"><Icon name="chat" size={21} /></span><div className="section-title" id="leave-consultation-title">Leave this consultation?</div><p>Your current consultation is still in progress. Leaving may discard the current conversation.</p><div><Button variant="secondary" onClick={() => consultationBlocker.reset()}>Stay in Consultation</Button><button className="danger-button" type="button" onClick={() => { stopVoiceCall(); setConsultationInProgress(false); consultationBlocker.proceed(); }}>Leave Consultation</button></div>
+              <span className="delete-modal__icon"><Icon name="chat" size={21} /></span><div className="section-title" id="leave-consultation-title">Leave this consultation?</div><p>Your current consultation is still in progress. Leaving may discard the current conversation.</p><div><Button variant="secondary" onClick={() => consultationBlocker.reset()}>Stay in Consultation</Button><button className="danger-button" type="button" onClick={() => { stopVoiceCall("leave"); setConsultationInProgress(false); consultationBlocker.proceed(); }}>Leave Consultation</button></div>
             </div>
           </div>
         )}

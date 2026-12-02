@@ -6031,6 +6031,30 @@ footer {
   cursor: pointer;
 }
 
+.voice-preferences, .voice-draft {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin: 12px 0;
+  text-align: left;
+}
+
+.voice-preferences label, .voice-draft label {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.voice-preferences select, .voice-draft textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  color: var(--ink);
+  background: white;
+  font: inherit;
+}
+
 .voice-information-column {
   display: grid;
   gap: 13px;
