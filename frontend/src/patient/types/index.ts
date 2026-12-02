@@ -11,13 +11,10 @@ export type SpeechRecognitionInstance = {
   onerror: ((event: { error: string }) => void) | null;
   onstart: (() => void) | null;
   onend: (() => void) | null;
-<<<<<<< Updated upstream
   onspeechstart: (() => void) | null;
   onspeechend: (() => void) | null;
   onsoundstart: (() => void) | null;
   onsoundend: (() => void) | null;
-=======
->>>>>>> Stashed changes
   start: () => void;
   stop: () => void;
 };
