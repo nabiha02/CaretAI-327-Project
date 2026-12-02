@@ -129,6 +129,7 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         _ensure_column(connection, "visits", "askedQuestionIds", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(connection, "visits", "coveredFactIds", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(connection, "visits", "safetyEscalated", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "visits", "follow_up_of", "TEXT")
         _ensure_public_ids(connection, "visits")
         _ensure_public_ids(connection, "messages")
         _ensure_public_ids(connection, "reports")

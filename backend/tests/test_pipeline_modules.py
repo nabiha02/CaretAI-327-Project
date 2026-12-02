@@ -77,6 +77,76 @@ class PipelineModuleTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_voice_echoed_questions_are_not_patient_facts(self):
+        prompt = "Have you had fever or a sore throat?"
+        messages = [
+            {"id": "a0", "author": "CARETAI", "text": "What is your main concern?"},
+            {"id": "p0", "author": "Patient", "text": "What is your main concern?"},
+            {"id": "a1", "author": "CARETAI", "text": "When did it start?"},
+            {"id": "p1", "author": "Patient", "text": "Three days ago."},
+            {"id": "a2", "author": "CARETAI", "text": prompt},
+            {"id": "p2", "author": "Patient", "text": prompt},
+        ]
+        visit = {"mode": "Voice", "language": "English", "mainConcern": "What is your main concern?",
+                 "notMentioned": [{"label": "Similar episodes", "value": prompt, "source_message_id": "p2", "status": "reported", "question_id": "prior_episode"}], "review": {}}
+        facts = extract_clinical_facts(visit, messages)
+        self.assertEqual(facts["chiefConcern"], "Not yet reported")
+        self.assertNotIn("Fever", facts["reportedSymptoms"])
+        self.assertNotIn("Sore throat", facts["reportedSymptoms"])
+        self.assertFalse(any(f["value"].startswith("Have you had") for f in facts["additionalInformation"]))
+        onset = next(f for f in facts["additionalInformation"] if f["label"] == "Onset")
+        self.assertEqual(onset["value"], "Three days ago")
+        self.assertEqual(onset["source_message_ids"], ["p1"])
+        self.assertTrue(any(f["label"] == "Similar episodes" and f["status"] == "unanswered" for f in facts["unknownInformation"]))
+        self.assertEqual(len(facts["questionAnswerHistory"]), 3)  # raw transcript remains visible
+
+    def test_voice_screen_is_ephemeral_and_bilingual(self):
+        for text, urgent in [("I cannot breathe", True), ("I have no trouble breathing", False),
+                             ("আমার শ্বাস নিতে পারছি না।", True), ("আমার শ্বাসকষ্ট নেই।", False),
+                             ("আমি নিজেকে মেরে ফেলতে চাই।", True), ("আমি নিজেকে মেরে ফেলতে চাই না।", False)]:
+            with self.subTest(text=text):
+                result = self.client.post("/conversations/safety-screen", json={"text": text})
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["urgent"], urgent)
+        db = sqlite3.connect(self.database_path)
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM visits").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_bangla_voice_and_chat_reuse_opening_and_eye_context(self):
+        for mode in ("Voice", "Chat"):
+            result = self.client.post("/conversations", json={"main_concern": "আমার পাঁচ দিন ধরে কাশি হচ্ছে।", "language": "বাংলা", "mode": mode})
+            self.assertEqual(result.status_code, 201)
+            self.assertNotIn("কখন শুরু", result.json()["next_question"])
+            eye = self.client.post("/conversations", json={"main_concern": "আমার ডান চোখে ব্যথা হচ্ছে।", "language": "বাংলা", "mode": mode})
+            self.assertEqual(eye.status_code, 201)
+            self.assertIn("চোখ", eye.json()["next_question"])
+
+    def test_followup_uses_owned_history_without_copying_it_into_current_facts(self):
+        previous = self.client.post("/conversations", json={"main_concern": "My right eye hurts", "language": "English"})
+        self.assertEqual(previous.status_code, 201, previous.text)
+        parent = previous.json()["visit"]["id"]
+        followup = self.client.post("/conversations", json={"main_concern": "It is better today.", "mode": "Voice", "follow_up_of": parent})
+        self.assertEqual(followup.status_code, 201, followup.text)
+        data = followup.json()
+        self.assertEqual(data["visit"]["follow_up_of"], parent)
+        self.assertIn("eye", data["next_question"].casefold())
+        self.assertEqual(data["messages"][0]["text"], "It is better today.")
+        self.assertNotIn("Eye pain", data["visit"]["clinicalFacts"]["reportedSymptoms"])
+        response = self.client.post(f"/conversations/{data['visit']['id']}/messages", json={"text": "I cannot breathe"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["progress"]["stopped_for_safety"])
+        other = TestClient(app)
+        try:
+            registered = other.post("/auth/register", json={"full_name": "Other Test", "email": "other@example.test", "password": "TestPass123", "role": "patient"})
+            self.assertEqual(registered.status_code, 201)
+            forbidden = other.post("/conversations", json={"main_concern": "Better", "follow_up_of": parent})
+            self.assertEqual(forbidden.status_code, 404)
+        finally:
+            other.close()
+
     def test_coverage_progress_and_question_ids_persist(self):
         started = self.start()
         self.assertEqual(started["progress"]["asked"], 1)
@@ -772,6 +842,43 @@ class PipelineModuleTests(unittest.TestCase):
         self.assertEqual(associated["progress"]["coverage"]["domains"]["abdominal_location"], "covered")
         self.assertEqual(associated["progress"]["coverage"]["domains"]["abdominal_onset"], "covered")
         self.assertEqual(associated["progress"]["coverage"]["domains"]["abdominal_associated"], "covered")
+
+    def test_reported_allergy_reactions_are_linked_and_not_missing(self):
+        reaction_answers = ("I get a rash.", "I get rashes.", "My allergy causes skin rashes.")
+        for index, reaction_answer in enumerate(reaction_answers, start=1):
+            with self.subTest(reaction=reaction_answer):
+                messages = [
+                    {"id": f"allergy-question-{index}", "author": "CARETAI", "text": "Do you have any known allergies? If so, what happened when exposed?"},
+                    {"id": f"allergy-answer-{index}", "author": "Patient", "text": "I have a dust allergy."},
+                    {"id": f"reaction-question-{index}", "author": "CARETAI", "text": "What reaction does your allergy cause?"},
+                    {"id": f"reaction-answer-{index}", "author": "Patient", "text": reaction_answer},
+                ]
+                facts = extract_clinical_facts({"mainConcern": "Cough", "language": "English"}, messages)
+                by_label = {item["label"]: item for item in facts["facts"]}
+                unknown_labels = {item["label"] for item in facts["unknownInformation"]}
+                reaction = by_label["Allergy reaction"]
+
+                self.assertEqual(by_label["Known allergies"]["value"], "Dust")
+                self.assertEqual(reaction["status"], "reported")
+                self.assertEqual(reaction["value"], "Rash" if reaction_answer != "My allergy causes skin rashes." else "Skin rash")
+                self.assertEqual(reaction["domain"], "allergy_reaction")
+                self.assertEqual(reaction["related_allergy"], "Dust")
+                self.assertEqual(reaction["source_message_ids"], [f"reaction-answer-{index}"])
+                self.assertFalse(reaction["clarification_required"])
+                self.assertNotIn("Allergy reaction", unknown_labels)
+
+    def test_allergy_reaction_remains_unknown_when_no_reaction_was_reported(self):
+        messages = [
+            {"id": "allergy-question", "author": "CARETAI", "text": "Do you have any known allergies? If so, what happened when exposed?"},
+            {"id": "allergy-answer", "author": "Patient", "text": "I have a dust allergy."},
+        ]
+        facts = extract_clinical_facts({"mainConcern": "Cough", "language": "English"}, messages)
+        unknown = {item["label"]: item for item in facts["unknownInformation"]}
+
+        self.assertEqual(unknown["Allergy reaction"]["status"], "unknown")
+        self.assertTrue(unknown["Allergy reaction"]["clarification_required"])
+        self.assertEqual(unknown["Allergy reaction"]["related_allergy"], "Dust")
+        self.assertNotIn("Allergy reaction", {item["label"] for item in facts["additionalInformation"]})
 
     def test_fever_facts_remain_paired_and_consistent_across_reports(self):
         visit = {

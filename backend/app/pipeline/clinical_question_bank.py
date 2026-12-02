@@ -71,7 +71,7 @@ def _domain(
 CLINICAL_QUESTION_BANK: dict[str, dict[str, Any]] = {
     "eye_pain": {
         "label": "Eye pain",
-        "terms": (r"\beye pain\b", r"\b(?:pain|ache) in (?:my |the )?(?:(?:left|right|both) )?eye\b", r"\b(?:my |the )?eye (?:hurts?|is aching)\b", r"\bocular pain\b", r"\beyeache\b"),
+        "terms": (r"\beye pain\b", r"\b(?:pain|ache) in (?:my |the )?(?:(?:left|right|both) )?eye\b", r"\b(?:my |the )?eye (?:hurts?|is aching)\b", r"\bocular pain\b", r"\beyeache\b", r"চোখ(?:ের|ে)?\s*ব্যথা"),
         "completion_domains": ("eye_onset", "eye_laterality", "eye_severity", "eye_vision", "eye_injury", "eye_previous"),
         "domains": (
             _domain("eye_onset", "Onset and course", 100, "When did the eye pain begin, and has it changed since then?", "চোখের ব্যথা কখন শুরু হয়েছে, এবং এরপর বদলেছে কি?", ("Onset and course",)),
@@ -249,7 +249,8 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
     onset = re.search(
         r"\b(?:since\s+(?:yesterday|today|last\s+night|this\s+morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)|"
         r"for\s+(?:about\s+)?(?:\d+|one|two|three|four|five|a\s+few|several)\s+(?:hours?|days?|weeks?)|"
-        r"(?:started|began)\s+(?:yesterday|today|last\s+night|this\s+morning|\d+\s+(?:hours?|days?|weeks?)\s+ago))\b",
+        r"(?:started|began)\s+(?:yesterday|today|last\s+night|this\s+morning|\d+\s+(?:hours?|days?|weeks?)\s+ago))\b|"
+        r"(?:গতকাল|আজ|গত রাতে|(?:[০-৯\d]+|এক|দুই|তিন|চার|পাঁচ|ছয়|সাত|কয়েক)\s*(?:দিন|ঘণ্টা|সপ্তাহ|মাস)\s*(?:ধরে|আগে))",
         value,
     )
     if onset:

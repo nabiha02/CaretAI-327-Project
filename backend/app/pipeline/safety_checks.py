@@ -15,7 +15,7 @@ _URGENT_SIGNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sudden vision loss", re.compile(r"\b(?:sudden(?:ly)?\s+(?:vision loss|loss of vision|cannot see)|suddenly went blind|lost vision suddenly)\b", re.I)),
     ("chemical eye exposure", re.compile(r"\b(?:chemical(?:s)? (?:got|splashed|splashed into|went) (?:in|into) (?:my )?eye|chemical exposure to (?:my )?eye)\b", re.I)),
     ("penetrating eye injury", re.compile(r"\b(?:object (?:is )?(?:stuck|embedded) in (?:my )?eye|something pierced (?:my )?eye|punctured (?:my )?eye)\b", re.I)),
-    ("breathing difficulty", re.compile(r"(?:শ্বাস নিতে কষ্ট|শ্বাসকষ্ট)", re.I)),
+    ("breathing difficulty", re.compile(r"(?:শ্বাস নিতে কষ্ট|শ্বাসকষ্ট|শ্বাস নিতে পারছি না|শ্বাস নিতে পারছে না|শ্বাস নিতে পারি না|দম নিতে পারছি না|নিঃশ্বাস নিতে পারছি না)", re.I)),
     ("chest pain or pressure", re.compile(r"(?:বুকে ব্যথা|বুক ব্যথা)", re.I)),
     ("unresponsiveness", re.compile(r"(?:অজ্ঞান|সাড়া দিচ্ছে না|সাড়া দিচ্ছে না)", re.I)),
     ("severe bleeding", re.compile(r"(?:প্রচুর রক্তপাত|রক্তপাত বন্ধ হচ্ছে না)", re.I)),
@@ -46,6 +46,11 @@ _SELF_HARM_ATTEMPT = re.compile(
     r"(?:recently\s+)?(?:hurt|harmed|cut) myself|self[- ]harmed|self[- ]harm)\b",
     re.I,
 )
+_BN_SELF_HARM = re.compile(
+    r"(?:নিজেকে (?:মেরে ফেলতে|হত্যা করতে|আঘাত করতে|ক্ষতি করতে) চাই|আত্মহত্যা করতে চাই|নিজের জীবন শেষ করতে চাই|মরে যেতে চাই)",
+    re.I,
+)
+_BN_SELF_HARM_DENIAL = re.compile(r"(?:চাই না|ভাবছি না|ইচ্ছা নেই|ইচ্ছে নেই|করব না|করবো না)")
 _SELF_SAFETY_UNCERTAIN = re.compile(
     r"\b(?:don't know|do not know|not sure|unsure|uncertain|can't promise|cannot promise|"
     r"can't tell|cannot tell)\b[^.!?;]{0,90}\b(?:keep myself safe|stay safe|safe from myself|"
@@ -134,6 +139,10 @@ def assess_safety(text: str, language: str = "English") -> SafetyAssessment:
     """Classify current, denied, historical, and unresolved safety information."""
     if _SELF_SAFETY_UNCERTAIN.search(text):
         return _urgent_assessment("uncertain", "unresolved self-harm safety concern", language)
+
+    for match in _BN_SELF_HARM.finditer(text):
+        if not _BN_SELF_HARM_DENIAL.search(text[match.start():match.end() + 18]):
+            return _urgent_assessment("current_self_harm_thoughts", language=language)
 
     for match in _SELF_HARM_PLAN.finditer(text):
         if not _is_negated(text, match.start(), match.end()):

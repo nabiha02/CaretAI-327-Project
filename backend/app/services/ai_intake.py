@@ -43,6 +43,7 @@ async def suggest_initial_question(
     main_concern: str,
     language: str,
     reporter: str,
+    historical_concern: str = "",
 ) -> dict[str, Any] | None:
     """Select a relevant first question, after deterministic safety screening."""
     if assess_safety(main_concern, language).urgent or not has_substantive_concern(main_concern):
@@ -51,18 +52,20 @@ async def suggest_initial_question(
         logger.info("interview_fallback reason=craftx_disabled_or_unconfigured")
         return _controlled_fallback("craftx_disabled_or_unconfigured")
     prefilled = extract_reliable_prefilled_facts(main_concern)
+    question_concern = main_concern if matching_complaints(main_concern) else historical_concern or main_concern
     state = IntakeState(
         covered_fact_ids=frozenset({"main_concern", *prefilled.keys()}),
-        main_concern=main_concern,
+        main_concern=question_concern,
     )
-    state = state.cover(explicit_coverage_ids(main_concern, main_concern))
+    state = state.cover(explicit_coverage_ids(question_concern, main_concern))
     history = [{"author": reporter, "text": main_concern}]
     try:
         turn = await generate_next_interview_turn(
             history,
-            eligible_questions(state, main_concern),
+            eligible_questions(state, question_concern),
             language,
             main_concern=main_concern,
+            historical_concern=historical_concern,
             known_facts=extract_clinical_facts({"mainConcern": main_concern}, history),
             coverage=state.clinical_coverage,
             asked_question_ids=state.asked_question_ids,
@@ -95,6 +98,9 @@ async def suggest_followup_question(
         return _controlled_fallback("craftx_disabled_or_unconfigured")
 
     state = IntakeState.from_visit(visit, stored_state)
+    historical_concern = str(visit.get("_historical_concern") or "")
+    if not matching_complaints(state.main_concern) and historical_concern:
+        state = replace(state, main_concern=historical_concern)
     if state.completed or state.stopped_for_safety:
         return None
     pending_question = QUESTION_BY_ID.get(state.pending_question_id or "")
@@ -113,6 +119,7 @@ async def suggest_followup_question(
         [*messages, {"author": "Patient", "text": patient_text}],
         visit.get("mainConcern"),
     )
+    question_concern = concern if matching_complaints(concern) else historical_concern or concern
     prefilled = (
         extract_reliable_prefilled_facts(patient_text)
         if pending_question.get("key") == "mainConcern" and has_substantive_concern(concern)
@@ -129,7 +136,7 @@ async def suggest_followup_question(
             not_relevant_question_id=pending_question["id"] if fact.response_status == "not_relevant" else None,
             unanswered_question_id=pending_question["id"] if fact.response_status == "unanswered" else None,
         ),
-        main_concern=concern,
+        main_concern=question_concern,
     )
     reporter = next(
         (item["author"] for item in messages if item.get("author") in {"Patient", "Caregiver"}),
@@ -140,10 +147,10 @@ async def suggest_followup_question(
         domain_id
         for item in history
         if item.get("author") in {"Patient", "Caregiver"} and isinstance(item.get("text"), str)
-        for domain_id in explicit_coverage_ids(concern, item["text"])
+        for domain_id in explicit_coverage_ids(question_concern, item["text"])
     }
     next_state = next_state.cover(volunteered_domains)
-    candidates = eligible_questions(next_state, concern)
+    candidates = eligible_questions(next_state, question_concern)
     if is_final_open_question:
         seen = {item["id"] for item in candidates}
         for complaint_id in matching_complaints(patient_text):
@@ -159,6 +166,7 @@ async def suggest_followup_question(
             candidates,
             language,
             main_concern=concern,
+            historical_concern=historical_concern,
             known_facts=extract_clinical_facts({**visit, "mainConcern": concern}, history),
             coverage=next_state.clinical_coverage,
             asked_question_ids=state.asked_question_ids,

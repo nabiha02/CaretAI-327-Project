@@ -64,6 +64,7 @@ class VisitBase(BaseModel):
     review: ReviewStatus
     recommendations: Optional[Recommendations] = None
     followup: Optional[FollowUp] = None
+    follow_up_of: Optional[UUID] = None
 
 
 class VisitConfirmation(BaseModel):

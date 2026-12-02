@@ -626,13 +626,40 @@ def _parse_allergen(text: str) -> str | None:
         match = re.search(r"\b(?:have|has|got)\s+(?:a|an)?\s*([^,.;!?]+?)\s+allerg(?:y|ies)\b", text, re.I)
     if not match:
         match = re.search(r"\b((?:[A-Za-z][\w'/-]*\s+){0,2}[A-Za-z][\w'/-]*)\s+allerg(?:y|ies)\b", text, re.I)
-        if match and re.search(r"\b(?:provide|information|details|history|prefer|rather|answer|share|report)\b", match.group(1), re.I):
+        if match and re.search(r"\b(?:provide|information|details|history|prefer|rather|answer|share|report|my|your|our|his|her|their)\b", match.group(1), re.I):
             match = None
     if not match:
         return None
     value = re.sub(r"^(?:well\s*,?\s*)?(?:i|we|they|patient)\s+(?:just\s+)?(?:have|has|got|am|are)\s+(?:a|an)?\s*", "", match.group(1), flags=re.I)
     value = re.sub(r"^(?:a|an|the)\s+", "", value.strip(), flags=re.I)
     return value[:1].upper() + value[1:] if value else None
+
+
+def _parse_allergy_reaction(text: str) -> str | None:
+    """Return explicit reaction details without treating a bare allergy as a reaction."""
+    patterns = (
+        (re.compile(r"\b(?:(?P<skin>skin\s+))?rash(?:es)?\b", re.I), "Rash"),
+        (re.compile(r"\bswelling\b", re.I), "Swelling"),
+        (re.compile(r"\bhives?\b", re.I), "Hives"),
+        (re.compile(r"\bsneezing\b", re.I), "Sneezing"),
+        (re.compile(r"\banaphylaxis\b", re.I), "Anaphylaxis"),
+        (re.compile(r"\bitch(?:ing)?\b", re.I), "Itching"),
+    )
+    reactions: list[str] = []
+    for pattern, label in patterns:
+        for match in pattern.finditer(text):
+            preceding_text = text[max(0, match.start() - 48):match.start()]
+            preceding_clause = re.split(r"\b(?:but|however|although)\b|[,.;!?]", preceding_text, flags=re.I)[-1]
+            if re.search(
+                r"\b(?:no|not|never|without|den(?:y|ies|ied)|don't|do not|doesn't|does not)\b",
+                preceding_clause,
+                re.I,
+            ):
+                continue
+            reaction = "Skin rash" if match.groupdict().get("skin") else label
+            if reaction not in reactions:
+                reactions.append(reaction)
+    return "; ".join(reactions) or None
 
 
 def _paired_question_answer_history(
@@ -672,10 +699,29 @@ def _paired_question_answer_history(
 
 def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
     """Return concise fact groups with source IDs; never discard transcript evidence."""
-    patient_messages = [
+    all_patient_messages = [
         message for message in messages
         if message.get("author") in {"Patient", "Caregiver"} and isinstance(message.get("text"), str)
     ]
+    # Older voice transcripts can contain assistant playback attributed to the patient.
+    # Keep the original transcript, but do not turn an exact echoed prompt into a finding.
+    assistant_words = {
+        " ".join(str(message.get("text") or "").casefold().split()).strip(" .!?।")
+        for message in messages if message.get("author") == "CARETAI"
+    }
+    def is_suspected_voice_prompt(message: dict[str, Any]) -> bool:
+        if visit.get("mode") != "Voice":
+            return False
+        text = str(message.get("text") or "").strip()
+        normalized = " ".join(text.casefold().split()).strip(" .!?।")
+        return bool(normalized) and (
+            normalized in assistant_words
+            or bool(re.match(r"^(?:what|when|where|how|have you|has it|did you|do you|are you|is it|was it|were you|can you|could you)\b[^.!?]*\?\s*$", text, re.I))
+        )
+    excluded_messages = [message for message in all_patient_messages if is_suspected_voice_prompt(message)]
+    excluded_ids = {message.get("id") for message in excluded_messages if isinstance(message.get("id"), str)}
+    excluded_texts = {message["text"] for message in excluded_messages}
+    patient_messages = [message for message in all_patient_messages if not is_suspected_voice_prompt(message)]
     answer_contexts = _answer_contexts(messages, visit)
     from app.pipeline.question_selection import QUESTION_BY_ID
 
@@ -751,9 +797,12 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
             )
 
     # Use the initial patient statement as the source of truth for Main Concern.
-    first_text = next(
-        (message["text"] for message in patient_messages if has_substantive_concern(message["text"])),
-        str(visit.get("mainConcern") or ""),
+    opening_is_suspect = bool(all_patient_messages and is_suspected_voice_prompt(all_patient_messages[0]))
+    first_text = (
+        "" if opening_is_suspect else next(
+            (message["text"] for message in patient_messages if has_substantive_concern(message["text"])),
+            str(visit.get("mainConcern") or ""),
+        )
     )
     corrections = (visit.get("review") or {}).get("patientCorrections") or {}
     corrected_concern = next(
@@ -764,14 +813,14 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
     )
     source_concern = corrected_concern if isinstance(corrected_concern, str) else first_text
     chief_concern = extract_main_concern(source_concern)
-    if chief_concern == NOT_REPORTED:
+    if chief_concern == NOT_REPORTED and not opening_is_suspect:
         chief_concern = extract_main_concern(str(visit.get("mainConcern") or ""))
     if chief_concern == NOT_REPORTED:
         chief_concern = NOT_REPORTED
     chief_changed = isinstance(corrected_concern, str) and bool(corrected_concern.strip()) and corrected_concern.strip().casefold() != chief_concern.casefold()
     first_id = next((message.get("id") for message in patient_messages if message.get("text") == first_text and isinstance(message.get("id"), str)), None)
     chief_fact = _clinical_fact(
-        "Main Concern", chief_concern, "reported", [first_id] if first_id else [],
+        "Main Concern", chief_concern, "unknown" if chief_concern == NOT_REPORTED else "reported", [first_id] if first_id else [],
         category="chief_complaint", corrected=chief_changed,
     )
 
@@ -785,6 +834,9 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
         if item.get("question_id") == "patient_review" and any(label.casefold() == symptom.casefold() for symptom, _pattern in SYMPTOMS):
             continue
         raw = str(item.get("value", "Not yet assessed"))
+        if item.get("source_message_id") in excluded_ids or raw in excluded_texts:
+            unknown[label] = _clinical_fact(label, "Answer needs verification", "unanswered", [], question_id=item.get("question_id"))
+            continue
         normalized = " ".join(raw.casefold().split()).strip(" .,!?:;؟")
         source_ids = [
             message.get("id") for message in patient_messages
@@ -1020,6 +1072,12 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
                     )
 
         allergen = _parse_allergen(raw)
+        allergy_reaction = _parse_allergy_reaction(raw)
+        allergy_context = bool(
+            question_key in {"common_allergies", "allergies"}
+            or re.search(r"\ballerg\w*|\breaction\w*|\bexpos(?:ed|ure)\b", source_question, re.I)
+            or re.search(r"\ballerg\w*", raw, re.I)
+        )
         if allergen:
             for label in list(unknown):
                 if _fact_domain(label) == "known_allergies" or "allerg" in label.casefold():
@@ -1029,16 +1087,36 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
                 category="medical_background", domain="known_allergies", question_id=question_id,
             )
             additional["Known allergies"]["confirmation"] = "Patient-reported"
-            if not re.search(r"\b(?:causes?|caused|reaction|reacts?|swelling|hives|rash|sneezing|anaphylaxis|itch(?:ing)?)\b", raw, re.I):
-                unknown["Allergy reaction"] = _clinical_fact(
+            if allergy_reaction:
+                reaction_fact = _clinical_fact(
+                    "Allergy reaction", allergy_reaction, "reported", message_ids,
+                    category="medical_background", domain="allergy_reaction", question_id=question_id,
+                )
+                reaction_fact["related_allergy"] = allergen
+                additional["Allergy reaction"] = reaction_fact
+                unknown.pop("Allergy reaction", None)
+            else:
+                reaction_fact = _clinical_fact(
                     "Allergy reaction", "Not established", "unknown", message_ids,
                     category="medical_background", domain="allergy_reaction", question_id=question_id,
                 )
+                reaction_fact["related_allergy"] = allergen
+                unknown["Allergy reaction"] = reaction_fact
             if not re.search(r"\b(?:mild|moderate|severe|severity|anaphylaxis)\b", raw, re.I):
                 unknown["Allergy severity"] = _clinical_fact(
                     "Allergy severity", "Not established", "unknown", message_ids,
                     category="medical_background", domain="allergy_severity", question_id=question_id,
                 )
+        elif allergy_reaction and allergy_context:
+            reported_allergy = additional.get("Known allergies")
+            if reported_allergy and reported_allergy.get("status") in {"reported", "corrected"}:
+                reaction_fact = _clinical_fact(
+                    "Allergy reaction", allergy_reaction, "reported", message_ids,
+                    category="medical_background", domain="allergy_reaction", question_id=question_id,
+                )
+                reaction_fact["related_allergy"] = reported_allergy["value"]
+                additional["Allergy reaction"] = reaction_fact
+                unknown.pop("Allergy reaction", None)
         elif re.search(r"\bno\s+(?:known\s+)?allerg(?:y|ies)\b", raw, re.I):
             for label in list(unknown):
                 if "allerg" in label.casefold():
@@ -1318,13 +1396,13 @@ def extract_clinical_facts(visit: dict[str, Any], messages: list[dict[str, Any]]
         contexts = [
             (source_id, answer_contexts[source_id])
             for source_id in source_ids
-            if source_id in answer_contexts and answer_contexts[source_id].get("question_id") == question_id
+            if source_id not in excluded_ids and source_id in answer_contexts and answer_contexts[source_id].get("question_id") == question_id
         ]
         if not contexts:
             contexts = [
                 (source_id, context)
                 for source_id, context in answer_contexts.items()
-                if context.get("question_id") == question_id
+                if source_id not in excluded_ids and context.get("question_id") == question_id
             ]
         if len(contexts) != 1:
             continue

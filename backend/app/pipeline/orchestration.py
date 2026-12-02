@@ -13,6 +13,7 @@ from app.pipeline.clinical_question_bank import (
     required_question_ids,
     explicit_coverage_ids,
     domains_for_concern,
+    matching_complaints,
 )
 from app.pipeline.conversation_summary import NOT_REPORTED, derive_main_concern, extract_main_concern, has_substantive_concern
 from app.pipeline.draft_generation import build_draft_report
@@ -250,6 +251,8 @@ def start_conversation(
     reporter: str,
     ai_question: dict[str, Any] | None = None,
     owner_id: str | None = None,
+    follow_up_of: str | None = None,
+    historical_concern: str = "",
 ) -> dict[str, Any]:
     original_opening = main_concern
     safety = assess_safety(original_opening, language)
@@ -257,15 +260,16 @@ def start_conversation(
     concern = extract_main_concern(original_opening) if has_concern else NOT_REPORTED
     prefilled = extract_reliable_prefilled_facts(original_opening) if has_concern else {}
     covered = {"main_concern", *prefilled.keys()} if has_concern else set()
-    state = IntakeState(covered_fact_ids=frozenset(covered), main_concern=concern)
+    question_concern = concern if matching_complaints(concern) else historical_concern or concern
+    state = IntakeState(covered_fact_ids=frozenset(covered), main_concern=question_concern)
     if has_concern:
-        state = state.cover(explicit_coverage_ids(concern, original_opening))
+        state = state.cover(explicit_coverage_ids(question_concern, original_opening))
     if safety.urgent:
         question, suggested_text = None, None
     elif not has_concern:
         question, suggested_text = MAIN_CONCERN_QUESTION, question_text(MAIN_CONCERN_QUESTION, language)
     else:
-        fallback_suggestion = adaptive_fallback_suggestion(state, concern, language)
+        fallback_suggestion = adaptive_fallback_suggestion(state, question_concern, language)
         if isinstance(ai_question, dict) and ai_question.get("action") == "controlled_fallback":
             suggestion = (
                 {**fallback_suggestion, "fallback_reason": ai_question.get("fallback_reason")}
@@ -280,7 +284,7 @@ def start_conversation(
             question, suggested_text = FINAL_OPEN_QUESTION, question_text(FINAL_OPEN_QUESTION, language)
         else:
             question, suggested_text = _select_turn_question(
-                state, language, suggestion, concern,
+                state, language, suggestion, question_concern,
                 conversation=[{"author": "Patient", "text": original_opening}],
             )
             if question is None and state.clinical_coverage["completion_ready"]:
@@ -300,7 +304,7 @@ def start_conversation(
             "question_id": item["id"],
             "status": "reported" if item["id"] in state.covered_fact_ids else "not_asked",
         }
-        for item in _intake_domains(concern) if has_concern
+        for item in _intake_domains(question_concern) if has_concern
     ]
     if not has_concern:
         not_mentioned = [
@@ -328,6 +332,7 @@ def start_conversation(
             "review": {"status": "Waiting for doctor review"},
             "recommendations": None,
             "followup": None,
+            "follow_up_of": follow_up_of,
             "askedQuestionIds": list(state.asked_question_ids),
             "coveredFactIds": sorted(state.covered_fact_ids),
             "safetyEscalated": state.stopped_for_safety,
@@ -381,6 +386,10 @@ def record_patient_message(
         return None
 
     state = _state_for_visit(visit, stored)
+    parent = get_visit(connection, visit["follow_up_of"], owner_id=visit.get("owner_id")) if visit.get("follow_up_of") else None
+    historical_concern = str(parent.get("mainConcern") or "") if parent else ""
+    if not matching_complaints(state.main_concern) and historical_concern:
+        state = replace(state, main_concern=historical_concern)
     messages = list_messages(connection, visit_id)
     reporter = next(
         (message["author"] for message in messages if message["author"] in {"Patient", "Caregiver"}),
@@ -430,7 +439,8 @@ def record_patient_message(
             next_question = None
         else:
             updates = apply_fact(visit, final_fact, patient_message.get("id"))
-            concern = str(visit.get("mainConcern") or state.main_concern)
+            current_concern = str(visit.get("mainConcern") or "")
+            concern = current_concern if matching_complaints(current_concern) else historical_concern or current_concern
             next_state = state.record_answer(final_fact.covered_fact_ids)
             next_state = next_state.cover(explicit_coverage_ids(concern, text))
             next_state = replace(next_state, main_concern=concern)
@@ -483,7 +493,8 @@ def record_patient_message(
             not_relevant_question_id=status_domain_id if fact.response_status == "not_relevant" else None,
             unanswered_question_id=status_domain_id if fact.response_status == "unanswered" else None,
         )
-        concern = updates.get("mainConcern", visit.get("mainConcern", ""))
+        current_concern = updates.get("mainConcern", visit.get("mainConcern", ""))
+        concern = current_concern if matching_complaints(current_concern) else historical_concern or current_concern
         next_state = replace(next_state, main_concern=concern)
         volunteered_domains = {
             domain_id
@@ -492,7 +503,7 @@ def record_patient_message(
             for domain_id in explicit_coverage_ids(concern, item["text"])
         }
         next_state = next_state.cover(volunteered_domains)
-        if concern != visit.get("mainConcern") and has_substantive_concern(concern):
+        if current_concern != visit.get("mainConcern") and has_substantive_concern(current_concern):
             updates["notMentioned"] = _ensure_domain_fields(
                 {**visit, **updates}, concern, next_state.covered_fact_ids, text
             )

@@ -11,6 +11,7 @@ from app.core.auth import current_user
 from app.database.client import database_connection
 from app.pipeline.clinical_facts import extract_clinical_facts
 from app.pipeline.intake_state import IntakeState
+from app.pipeline.safety_checks import assess_safety
 from app.schemas.auth import AuthUser
 from app.schemas.conversation import ConversationMessageCreate, ConversationStart
 from app.services.ai_intake import (
@@ -30,16 +31,29 @@ CurrentUser = Annotated[AuthUser, Depends(current_user)]
 logger = logging.getLogger(__name__)
 
 
+@router.post("/safety-screen")
+def screen_voice_draft(request: ConversationMessageCreate, user: CurrentUser):
+    """Screen unsaved recognized words; do not create a visit or persist the draft."""
+    assessment = assess_safety(request.text, "English")
+    return {"urgent": assessment.urgent, "matched_sign": assessment.matched_sign}
+
+
 @router.post("", status_code=201)
 async def create_conversation(request: ConversationStart, user: CurrentUser):
     """Start an intake with AI-guided questions and deterministic fallback."""
     request_started = time.perf_counter()
+    historical_concern = ""
+    if request.follow_up_of:
+        with database_connection() as connection:
+            parent = get_visit(connection, request.follow_up_of, owner_id=user.id)
+        if parent is None:
+            raise HTTPException(status_code=404, detail="Previous visit not found")
+        historical_concern = str(parent.get("mainConcern") or "")
     ai_started = time.perf_counter()
-    ai_question = await suggest_initial_question(
-        request.main_concern,
-        request.language,
-        request.reporter,
-    )
+    if request.follow_up_of:
+        ai_question = await suggest_initial_question(request.main_concern, request.language, request.reporter, historical_concern=historical_concern)
+    else:
+        ai_question = await suggest_initial_question(request.main_concern, request.language, request.reporter)
     ai_ms = (time.perf_counter() - ai_started) * 1000
     storage_started = time.perf_counter()
     with database_connection() as connection:
@@ -51,6 +65,8 @@ async def create_conversation(request: ConversationStart, user: CurrentUser):
             reporter=request.reporter,
             ai_question=ai_question,
             owner_id=user.id,
+            follow_up_of=str(request.follow_up_of) if request.follow_up_of else None,
+            historical_concern=historical_concern,
         )
     storage_ms = (time.perf_counter() - storage_started) * 1000
     report_started = time.perf_counter()
@@ -93,6 +109,10 @@ async def add_patient_message(visit_id: UUID, request: ConversationMessageCreate
         visit = get_visit(connection, visit_id, owner_id=user.id)
         stored_state = get_intake_state(connection, visit_id, owner_id=user.id)
         messages = list_messages(connection, visit_id, owner_id=user.id) if visit is not None else []
+        if visit is not None and visit.get("follow_up_of"):
+            parent = get_visit(connection, visit["follow_up_of"], owner_id=user.id)
+            if parent is not None:
+                visit["_historical_concern"] = str(parent.get("mainConcern") or "")
     storage_read_ms = (time.perf_counter() - storage_read_started) * 1000
     if visit is None or stored_state is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

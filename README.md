@@ -2,11 +2,11 @@
 
 ## Clinical Analysis for Responsive Evaluation & Tracking using AI
 
-CARETAI is a frontend-focused healthcare demo application designed to help patients, caregivers, and doctors collect and organize care information in a structured way. The experience guides conversations, turns patient-reported details into organized visit information, and presents that information for clinician review. It does not independently diagnose conditions, prescribe medication, or replace clinical judgment. The AI component in this project is used to collect and organize information for doctor review; the final diagnosis, treatment decision, and prescribing authority remain with the doctor.
+CARETAI is a healthcare demo application designed to help patients, caregivers, and doctors collect and organize care information in a structured way. The experience guides conversations, turns patient-reported details into organized visit information, and presents that information for clinician review. It does not independently diagnose conditions, prescribe medication, or replace clinical judgment. The AI component in this project is used to collect and organize information for doctor review; the final diagnosis, treatment decision, and prescribing authority remain with the doctor.
 
 ## 1. Project overview
 
-CARETAI is a React + TypeScript + Vite application that demonstrates how patient and caregiver information can be gathered, structured, and reviewed in a healthcare context. The current repository is a frontend prototype and demo experience rather than a production medical system.
+CARETAI combines a React + TypeScript + Vite frontend with a local FastAPI and SQLite backend to demonstrate how patient and caregiver information can be gathered, structured, and reviewed in a healthcare context. It remains a prototype and demo, not a production medical system.
 
 Intended users:
 - Patients and caregivers recording symptoms or concerns
@@ -25,7 +25,7 @@ The repository root contains the Git workspace and project configuration, includ
 - `.gitattributes` — Git attributes settings
 - `AGENTS.md` — local project guidance and development notes
 
-This repository is a Git project, and the app commands must be run from `frontend/` rather than the repository root.
+This repository is a Git project. Run frontend commands from `frontend/` and backend commands from `backend/`, rather than the repository root.
 
 ### `frontend/`
 `frontend/` is the active application directory. It contains the React, TypeScript, and Vite app along with project dependencies and build configuration.
@@ -41,7 +41,7 @@ Key files include:
 ### `frontend/src/`
 The source code is organized by feature area:
 - `frontend/src/app/` — application router and top-level app shell
-- `frontend/src/auth/` — sign-in, sign-up, registration, and demo auth flows
+- `frontend/src/auth/` — sign-in, sign-up, registration, and doctor verification screens
 - `frontend/src/patient/` — patient/caregiver screens and related data
 - `frontend/src/doctor/` — doctor dashboards and review workflows
 - `frontend/src/admin/` — admin access and doctor-verification demo flows
@@ -57,13 +57,14 @@ There is no `frontend/public/` directory in the current repository. The app does
 `frontend/dist/` is the generated production build output directory. It is created when the Vite production build runs and is ignored by Git according to the repository `.gitignore`.
 
 ### `backend/`
-`backend/` contains the FastAPI service, request/response schemas, conversation workflow, and local persistence layer. The conversation and report endpoints use SQLite by default; saved records live in `backend/data/caretai.sqlite3` (ignored by Git). Set `CARETAI_DB_PATH` to select another database file. Supabase hosting and authentication are not configured.
+`backend/` contains the FastAPI service, authentication, request/response schemas, clinical intake pipeline, CraftX adapter, and local persistence layer. Saved records use SQLite by default at `backend/data/caretai.sqlite3` (ignored by Git); set `CARETAI_DB_PATH` to select another database file. The repository also contains `supabase/migrations/`, but the running backend uses SQLite, not Supabase hosting or Supabase authentication.
 
 ## 3. Prerequisites
 
 Required tools:
 - Node.js (includes `npm`)
 - Git
+- Python (for the FastAPI backend)
 - VS Code (recommended editor)
 
 Supported Node.js version:
@@ -79,11 +80,11 @@ git --version
 
 Windows PowerShell note:
 - Use `npm.cmd` in PowerShell when needed.
-- Run commands from `frontend/`, not from the repository root.
+- Run frontend commands from `frontend/` and backend commands from `backend/`.
 
 ## 4. Installation
 
-Important: run all installation commands from the `frontend` directory, not from the repository root.
+For frontend installation, run commands from the `frontend` directory, not from the repository root. Backend installation is documented in section 8.
 
 ```powershell
 cd E:\Desktop\CaretAI\frontend
@@ -164,7 +165,7 @@ npm.cmd run preview
 
 3. Port already in use
    - Use the URL printed by Vite instead of assuming the default port.
-   - The app is configured for port `8443` when available, but Vite’s output is authoritative.
+   - The dev server uses port `8443` by default and `strictPort: true`; if it is occupied, free the port or set `PORT` before starting the server.
 
 4. PowerShell npm execution-policy problems
    - Use `npm.cmd` instead of `npm`.
@@ -183,53 +184,54 @@ Do not reinstall Node.js or npm as the first troubleshooting step.
 
 ## 8. Local backend and AI status
 
-The React frontend does not currently read backend environment variables or call the new API; its existing demo screens still use their current local/static data. The backend is a separately runnable local FastAPI demo and stores visit conversations and doctor-review drafts in SQLite. Set `CARETAI_DB_PATH` to choose a different SQLite file. Do not use real patient information: the demo API has no authentication or authorization.
+The frontend connects to the FastAPI API for account sessions and patient visit, conversation, confirmation, and report workflows. Other screens and workflows still contain demo or static data. The API defaults to `http://<browser-hostname>:8000`; set frontend `VITE_API_BASE_URL` if a different API address is needed. The backend allows `http://localhost:8443` and `http://127.0.0.1:8443` by default; `CARETAI_FRONTEND_ORIGINS` accepts a comma-separated list of allowed origins.
 
-Run the backend from PowerShell:
+For a local backend, from PowerShell:
 
 ```powershell
 cd E:\Desktop\CaretAI\backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://localhost:8000/docs` to try the API. `POST /conversations` starts an intake with `main_concern`, optional `mode`, `language`, and `reporter`; send answers to `POST /conversations/{visit_id}/messages`. Completing the guided questions automatically saves a `Draft` report. `POST /conversations/{visit_id}/draft-report` saves an incomplete draft too, keeping unanswered and unknown details visible. `GET /conversations/{visit_id}` returns the saved visit and chronological transcript. Existing `/visits`, `/messages`, and `/reports` routes use the same SQLite store.
+Reuse the existing `.venv` if already set up. Open `http://localhost:8000/docs` to inspect the API. Register or sign in using `/auth/register` or `/auth/login` before calling protected endpoints; `/auth/me` and `/auth/logout` manage the current session. `POST /conversations` starts an intake with `main_concern`, optional `mode`, `language`, and `reporter`; send answers to `POST /conversations/{visit_id}/messages`. Completing the guided questions saves a `Draft` report; `POST /conversations/{visit_id}/draft-report` can also save an incomplete draft. `GET /conversations/{visit_id}` returns the visit, transcript, and progress; `POST /visits/{visit_id}/confirm` saves patient review corrections and refreshes the draft. The `/visits`, `/messages`, and `/reports` routes use the same SQLite store.
 
-The summary is deterministic and based on submitted text; no AI model is called. It does not diagnose, prescribe, or make care decisions. The doctor remains responsible for clinical review and all care decisions. Supabase hosting, authentication, and speech-to-text are not configured.
+The backend uses password hashes and database-backed HttpOnly cookie sessions, and scopes visit access by owner. These are local-demo controls, not a claim of production security or complete doctor access. Do not use real patient information for demo or test runs. The default SQLite database may contain existing records: use `CARETAI_DB_PATH` for an isolated test database. Opening a database through the application can initialize or alter its schema; never point tests or migrations at production records.
+
+The backend can call CraftX for interview questions and report organization when `CRAFTX_API_KEY` is set and `CARETAI_AI_ENABLED` is not disabled. Optional `CRAFTX_API_URL` and `CRAFTX_MODEL` override provider defaults. Keep the key on the backend and out of Git and the frontend. Without a configured key, or when a provider response fails validation, the intake uses a controlled deterministic fallback. AI output requires clinical review and must not diagnose or prescribe.
 
 ## 9. Feature status
 
-### Functional demo flows
-The current app includes a working front-end demo experience with:
-- landing page and marketing content for CARETAI
-- sign-in and sign-up flows for patient, caregiver, and doctor roles
-- demo email verification and session simulation
-- patient and doctor dashboards routed through the app
-- admin demo-access and verification flows
+### Current demo flows and integrations
+- Landing page and patient, caregiver, and doctor registration/sign-in screens use local backend accounts and cookie sessions.
+- Patient visit listing, intake chat, transcript retrieval, confirmation, and draft saving call the local API. Structured facts include source references and statuses; unresolved details appear for review rather than being silently invented.
+- The intake pipeline tracks question coverage, extracts facts, screens for urgent safety concerns, and can use CraftX with a deterministic fallback.
+- Voice UI uses browser speech recognition and speech synthesis where supported; microphone access and browser support are required. Some follow-up and other UI flows still use demo data.
+- Doctor and admin interfaces include demo content and verification states. Doctor accounts are currently redirected to the verification page instead of entering the doctor dashboard; this is not a completed clinician-review or verification workflow.
+- SQLite stores users, sessions, visits, messages, and reports. Supabase migration files are present, but cloud hosting and production database controls are not configured.
 
-### Implemented integrations
-The current code includes:
-- browser session storage for demo authentication state
-- role-based route protection for patient and doctor flows
-- mock verification and review states for doctor onboarding
-- a local FastAPI API for visits, messages, conversations, and saved draft reports
-- SQLite persistence for the local backend demo
-- structured patient/doctor UI modules with static data and frontend-only interactions
+These are prototype workflows, not secure production healthcare integrations. Production deployment and medical safeguards remain unfinished.
 
-The React screens are not yet wired to the API. These remain demo workflows, not secure production healthcare integrations.
+### Patient Confirmation allergy fix
+The current working-tree fix in `backend/app/pipeline/clinical_facts.py` recognizes both `rash` and `rashes`, including `skin rashes`, as reported reactions and associates a follow-up reaction with the known allergy. The reaction retains its source message and is not flagged for clarification when reported; an allergy without a reported reaction remains unknown and requires clarification. The frontend fact type includes an optional `related_allergy` field. Regression coverage is in `backend/tests/test_pipeline_modules.py`.
 
-### Planned features
-The following are not implemented in this snapshot:
-- real authentication or authorization
-- AI inference or LLM-backed processing
-- Supabase/PostgreSQL hosting and production database controls
-- speech transcription or voice workflows
-- production deployment infrastructure
+Previous verification of this fix reported **2 new regression tests passed**, covering `I get a rash.`, `I get rashes.`, `My allergy causes skin rashes.`, and an allergy without a reaction. The full backend suite passed **78 tests**; the frontend TypeScript check and production build passed. Vite emitted configuration and large-chunk warnings. An initial concurrent verification attempt hit local thread/memory limits; sequential reruns passed. **Live CraftX was not tested**; these allergy regressions use deterministic extraction, not a live provider. Production records were not modified during the fix. These are results from that verification, not a claim that the checks were rerun for this README edit.
+
+To run the backend suite with an isolated test database, from `backend/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+The API tests create temporary SQLite databases; keep any manual tests and migrations isolated from the existing application database too.
 
 ## 10. Development workflow
 
 Recommended workflow:
 
 1. Open the repository root.
-2. Change into `frontend/` before running any app commands.
+2. Run frontend commands from `frontend/`; use `backend/` for backend commands.
 3. Install dependencies:
    ```powershell
    cd E:\Desktop\CaretAI\frontend
@@ -265,7 +267,7 @@ Recommended workflow:
 
 ## 11. Summary
 
-CARETAI includes a React + TypeScript frontend and a local FastAPI/SQLite demo backend. The backend can save patient/caregiver conversations and create source-preserving draft reports for doctor review, but the existing frontend is not wired to it. Authentication, cloud database hosting, AI inference, and production medical safeguards are not implemented. Run the frontend from `frontend/` and the backend from `backend/`.
+CARETAI includes a React + TypeScript frontend connected to a local FastAPI/SQLite demo backend for account sessions and patient intake. The backend saves patient/caregiver conversations and drafts, and optionally uses CraftX with a deterministic fallback. Doctor verification and some UI flows remain demos; cloud hosting and production medical safeguards are not complete. Run the frontend from `frontend/` and the backend from `backend/`.
 
 ## 12. Exact commands documented
 

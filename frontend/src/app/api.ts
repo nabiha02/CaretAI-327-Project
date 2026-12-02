@@ -14,6 +14,7 @@ export type PatientClinicalFact = {
   status: "reported" | "denied" | "uncertain" | "conflicting" | "corrected" | "unknown" | "declined" | "unanswered" | "not_asked" | "not_relevant";
   category?: "chief_complaint" | "history_of_present_illness" | "clinical_findings" | "medical_background" | "additional_information";
   domain?: string;
+  related_allergy?: string;
   confirmation?: string;
   source_message_ids: string[];
   clarification_required?: boolean;
@@ -55,6 +56,7 @@ export type PatientClinicalFacts = {
 
 export type ApiVisit = Omit<VisitRecord, "id" | "clinicalFacts"> & { id: string } & {
   clinicalFacts?: PatientClinicalFacts;
+  follow_up_of?: string | null;
   status: "In Progress" | "Confirmed" | "Reviewed";
   review: VisitRecord["review"] & {
     patientConfirmed?: boolean;
@@ -111,6 +113,7 @@ export type ConversationStart = {
   mode: "Chat" | "Voice";
   language: "English" | "বাংলা";
   reporter: "Patient" | "Caregiver";
+  follow_up_of?: string;
 };
 export type ConversationStartResult = ConversationDetail & {
   next_question: string | null;
@@ -226,6 +229,13 @@ export function startConversation(payload: ConversationStart): Promise<Conversat
   return apiRequest<ConversationStartResult>("/conversations", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function screenVoiceDraft(text: string): Promise<{ urgent: boolean; matched_sign: string | null }> {
+  return apiRequest("/conversations/safety-screen", {
+    method: "POST",
+    body: JSON.stringify({ text }),
   });
 }
 
