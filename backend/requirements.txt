@@ -2,5 +2,6 @@ fastapi
 uvicorn[standard]
 pydantic-settings
 python-dotenv
+python-multipart
 supabase
 httpx

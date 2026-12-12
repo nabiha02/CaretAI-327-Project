@@ -1,6 +1,7 @@
 """Request models for the patient/caregiver intake conversation."""
 
 from typing import Literal
+from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -9,6 +10,7 @@ class ConversationStart(BaseModel):
     mode: Literal["Chat", "Voice"] = "Chat"
     language: str = "English"
     reporter: Literal["Patient", "Caregiver"] = "Patient"
+    follow_up_of: UUID | None = None
 
     @field_validator("main_concern")
     @classmethod

@@ -2,196 +2,281 @@
 
 ## Clinical Analysis for Responsive Evaluation & Tracking using AI
 
-CARETAI is a CSE327 project focused on collecting patient or caregiver information, organizing relevant evidence, and preparing structured reports for doctors to review. The application currently includes a working frontend demo and a FastAPI backend for conversation and report handling.
+CARETAI is a healthcare demo application designed to help patients, caregivers, and doctors collect and organize care information in a structured way. The experience guides conversations, turns patient-reported details into organized visit information, and presents that information for clinician review. It does not independently diagnose conditions, prescribe medication, or replace clinical judgment. The AI component in this project is used to collect and organize information for doctor review; the final diagnosis, treatment decision, and prescribing authority remain with the doctor.
 
-This project is not a diagnosis tool and does not prescribe treatment or medication. AI assistance is used for information collection and summarization support, while the clinician remains responsible for review and decisions.
+## 1. Project overview
 
-## 1. Project status
+CARETAI combines a React + TypeScript + Vite frontend with a local FastAPI and SQLite backend to demonstrate how patient and caregiver information can be gathered, structured, and reviewed in a healthcare context. It remains a prototype and demo, not a production medical system.
 
-The repository contains a frontend demo app and a backend service that are designed to work together incrementally:
+Intended users:
+- Patients and caregivers recording symptoms or concerns
+- Doctors reviewing organized patient visit information
+- Admin users reviewing demo verification workflows
 
-- Frontend: React + TypeScript + Vite + Tailwind CSS
-- Backend: FastAPI + SQLite for local persistence + Supabase migration assets
-- Core flow: patient/caregiver intake, structured questions, evidence capture, and draft report generation
-- Safety goal: preserve patient-reported facts, highlight uncertainty, and keep AI output clearly separate from medical opinion
+Important: this app is not a medical diagnostic tool and does not independently diagnose or prescribe medication.
 
-## 2. Repository structure
+## 2. Current project structure
 
-```text
-.
-├── .gitattributes
-├── .gitignore
-├── .mise.toml
-├── AGENTS.md
-├── README.md
-├── backend/
-│   ├── .gitignore
-│   ├── app/
-│   │   ├── __init__.py
-│   │   ├── api/
-│   │   │   ├── __init__.py
-│   │   │   ├── conversations.py
-│   │   │   ├── messages.py
-│   │   │   ├── reports.py
-│   │   │   └── visits.py
-│   │   ├── core/
-│   │   ├── database/
-│   │   │   ├── __init__.py
-│   │   │   └── client.py
-│   │   ├── main.py
-│   │   ├── pipeline/
-│   │   ├── schemas/
-│   │   │   ├── __init__.py
-│   │   │   ├── conversation.py
-│   │   │   ├── message.py
-│   │   │   ├── report.py
-│   │   │   └── visit.py
-│   │   ├── services/
-│   │   │   ├── __init__.py
-│   │   │   ├── conversation.py
-│   │   │   └── storage.py
-│   │   └── __init__.py
-│   ├── requirements.txt
-│   ├── supabase/
-│   │   └── migrations/
-│   └── tests/
-│       └── test_conversation_flow.py
-├── frontend/
-│   ├── index.html
-│   ├── package-lock.json
-│   ├── package.json
-│   ├── src/
-│   │   ├── admin/
-│   │   ├── app/
-│   │   ├── assets/
-│   │   ├── auth/
-│   │   ├── doctor/
-│   │   ├── index.css
-│   │   ├── landing/
-│   │   ├── main.tsx
-│   │   ├── patient/
-│   │   └── vite-env.d.ts
-│   ├── tsconfig.json
-│   ├── vite.config.ts
-│   └── ...
-├── supabase/
-│   └── migrations/
-│       └── 0001_initial_schema.sql
-└── test.txt
-```
+### Root repository
+The repository root contains the Git workspace and project configuration, including:
+- `README.md` — project documentation
+- `.gitignore` — ignore rules for `node_modules`, build output, logs, and temp files
+- `.mise.toml` — toolchain configuration for Node.js and pnpm
+- `.gitattributes` — Git attributes settings
+- `AGENTS.md` — local project guidance and development notes
 
-## 3. Frontend application
+This repository is a Git project. Run frontend commands from `frontend/` and backend commands from `backend/`, rather than the repository root.
 
-The frontend is under `frontend/` and uses:
+### `frontend/`
+`frontend/` is the active application directory. It contains the React, TypeScript, and Vite app along with project dependencies and build configuration.
 
-- React 19
-- TypeScript
-- Vite
-- Tailwind CSS v4
-- React Router
+Key files include:
+- `frontend/package.json` — scripts and dependencies
+- `frontend/package-lock.json` — npm lockfile currently committed to the repo
+- `frontend/vite.config.ts` — Vite dev server and build config
+- `frontend/tsconfig.json` — TypeScript config
+- `frontend/index.html` — app entry shell
+- `frontend/src/` — frontend source code
 
-Main frontend entry points:
+### `frontend/src/`
+The source code is organized by feature area:
+- `frontend/src/app/` — application router and top-level app shell
+- `frontend/src/auth/` — sign-in, sign-up, registration, and doctor verification screens
+- `frontend/src/patient/` — patient/caregiver screens and related data
+- `frontend/src/doctor/` — doctor dashboards and review workflows
+- `frontend/src/admin/` — admin access and doctor-verification demo flows
+- `frontend/src/landing/` — public landing page and marketing content
+- `frontend/src/assets/` — frontend assets used by the app
+- `frontend/src/index.css` — global styling entrypoint
+- `frontend/src/main.tsx` — React application entry point
 
-- `frontend/src/main.tsx` — app bootstrap
-- `frontend/src/app/router.tsx` — route setup and role protection
-- `frontend/src/auth/` — sign-in, sign-up, verification, and doctor onboarding
-- `frontend/src/patient/` — patient/caregiver flows
-- `frontend/src/doctor/` — doctor dashboard and review screens
-- `frontend/src/admin/` — admin/demo verification workflows
-- `frontend/src/landing/` — public landing page
+### `frontend/public/`
+There is no `frontend/public/` directory in the current repository. The app does not currently rely on a checked-in static public-asset folder. The app shell is handled by `frontend/index.html`, and frontend assets are stored under `frontend/src/assets/`.
 
-## 4. Backend service
+### `frontend/dist/`
+`frontend/dist/` is the generated production build output directory. It is created when the Vite production build runs and is ignored by Git according to the repository `.gitignore`.
 
-The backend is under `backend/` and is built with FastAPI.
+### `backend/`
+`backend/` contains the FastAPI service, authentication, request/response schemas, clinical intake pipeline, CraftX adapter, and local persistence layer. Saved records use SQLite by default at `backend/data/caretai.sqlite3` (ignored by Git); set `CARETAI_DB_PATH` to select another database file. The repository also contains `supabase/migrations/`, but the running backend uses SQLite, not Supabase hosting or Supabase authentication.
 
-Key files:
+## 3. Prerequisites
 
-- `backend/app/main.py` — API startup and CORS configuration
-- `backend/app/api/conversations.py` — intake session flow
-- `backend/app/api/messages.py` — message storage endpoints
-- `backend/app/api/reports.py` — report listing and update endpoints
-- `backend/app/api/visits.py` — visit and confirmation endpoints
-- `backend/app/services/conversation.py` — structured intake and draft-generation logic
-- `backend/app/database/client.py` — database connection logic
-- `backend/app/schemas/` — request and response models
-- `backend/tests/test_conversation_flow.py` — end-to-end API tests
-
-The app currently uses SQLite as the local persistence layer and accepts a database path via the `CARETAI_DB_PATH` environment variable when needed.
-
-## 5. Local setup
-
-### Prerequisites
-
-- Node.js 22 (the repository pins this in `.mise.toml`)
-- npm (the project includes `frontend/package-lock.json`)
-- Python environment for the backend
+Required tools:
+- Node.js (includes `npm`)
 - Git
+- Python (for the FastAPI backend)
+- VS Code (recommended editor)
 
-### Frontend
+Supported Node.js version:
+- The repository currently pins Node.js 22 in `.mise.toml`.
+- Vite 8 is used in `frontend/package.json`, and Node 22 is the current project baseline for this repo.
 
-From the repository root:
-
-```bash
-cd frontend
-npm install
-npm run dev
+Verify installations:
+```powershell
+node --version
+npm.cmd --version
+git --version
 ```
 
-The Vite server is configured for host `0.0.0.0` and port `8443` in `frontend/vite.config.ts`.
+Windows PowerShell note:
+- Use `npm.cmd` in PowerShell when needed.
+- Run frontend commands from `frontend/` and backend commands from `backend/`.
 
-### Backend
+## 4. Installation
 
-From the repository root:
+For frontend installation, run commands from the `frontend` directory, not from the repository root. Backend installation is documented in section 8.
 
-```bash
-cd backend
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npm.cmd install
+```
+
+This installs the frontend dependencies declared in `frontend/package.json`.
+
+Current package-manager status:
+- The repo includes `frontend/package-lock.json`, so the current lockfile is npm-based.
+- `.mise.toml` lists `pnpm`, but there is no `frontend/pnpm-lock.yaml` in the repository.
+- Because the lockfile and package manager are inconsistent, the safest documented approach is to use npm for this repo until the toolchain is reconciled.
+
+If you want the most reproducible install using the committed lockfile, use:
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npm.cmd ci
+```
+
+## 5. Run the development server
+
+From the `frontend` directory:
+
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npm.cmd run dev
+```
+
+Vite prints the local URL in the terminal. Open the exact URL shown by Vite in your browser. The app is configured to host on `0.0.0.0` and use port `8443` in `frontend/vite.config.ts`, so the expected local dev URL is `http://localhost:8443` unless the port is changed by environment configuration.
+
+Leave the terminal open while the development server is running. Use `Ctrl+C` to stop it.
+
+## 6. Build and verify
+
+Available scripts in `frontend/package.json`:
+- `npm.cmd run dev` — starts the Vite development server
+- `npm.cmd run build` — creates a production build
+- `npm.cmd run preview` — serves the built app locally
+- `npm.cmd run format` — runs the project formatter (`oxfmt`)
+
+There is no dedicated TypeScript-check script in `package.json`. To run a TypeScript check manually:
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npx tsc --noEmit
+```
+
+Production build:
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npm.cmd run build
+```
+
+This generates the production output under `frontend/dist/`.
+
+Local production preview:
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npm.cmd run preview
+```
+
+## 7. Troubleshooting
+
+1. `ENOENT` for `package.json`
+   - You are likely in the repository root instead of `frontend/`.
+   - Fix:
+     ```powershell
+     cd E:\Desktop\CaretAI\frontend
+     ```
+
+2. `'vite' is not recognized`
+   - The frontend dependencies were not installed, or the install was run from the wrong folder.
+   - Fix:
+     ```powershell
+     cd E:\Desktop\CaretAI\frontend
+     npm.cmd install
+     ```
+   - Confirm `frontend/node_modules/` exists before retrying.
+
+3. Port already in use
+   - Use the URL printed by Vite instead of assuming the default port.
+   - The dev server uses port `8443` by default and `strictPort: true`; if it is occupied, free the port or set `PORT` before starting the server.
+
+4. PowerShell npm execution-policy problems
+   - Use `npm.cmd` instead of `npm`.
+   - Example:
+     ```powershell
+     npm.cmd --version
+     npm.cmd install
+     npm.cmd run dev
+     ```
+
+5. Vite configuration warnings
+   - Nonfatal warnings are different from actual startup failures.
+   - If the app does not start, read the terminal error, confirm dependencies are installed, and check whether the port is already in use.
+
+Do not reinstall Node.js or npm as the first troubleshooting step.
+
+## 8. Local backend and AI status
+
+The frontend connects to the FastAPI API for account sessions and patient visit, conversation, confirmation, and report workflows. Other screens and workflows still contain demo or static data. The API defaults to `http://<browser-hostname>:8000`; set frontend `VITE_API_BASE_URL` if a different API address is needed. The backend allows `http://localhost:8443` and `http://127.0.0.1:8443` by default; `CARETAI_FRONTEND_ORIGINS` accepts a comma-separated list of allowed origins.
+
+For a local backend, from PowerShell:
+
+```powershell
+cd E:\Desktop\CaretAI\backend
 python -m venv .venv
-# Windows
-# .venv\Scripts\activate
-# macOS/Linux
-# source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-API docs are available at:
+Reuse the existing `.venv` if already set up. Open `http://localhost:8000/docs` to inspect the API. Register or sign in using `/auth/register` or `/auth/login` before calling protected endpoints; `/auth/me` and `/auth/logout` manage the current session. `POST /conversations` starts an intake with `main_concern`, optional `mode`, `language`, and `reporter`; send answers to `POST /conversations/{visit_id}/messages`. Completing the guided questions saves a `Draft` report; `POST /conversations/{visit_id}/draft-report` can also save an incomplete draft. `GET /conversations/{visit_id}` returns the visit, transcript, and progress; `POST /visits/{visit_id}/confirm` saves patient review corrections and refreshes the draft. The `/visits`, `/messages`, and `/reports` routes use the same SQLite store.
 
-- `http://localhost:8000/docs`
+The backend uses password hashes and database-backed HttpOnly cookie sessions, and scopes visit access by owner. These are local-demo controls, not a claim of production security or complete doctor access. Do not use real patient information for demo or test runs. The default SQLite database may contain existing records: use `CARETAI_DB_PATH` for an isolated test database. Opening a database through the application can initialize or alter its schema; never point tests or migrations at production records.
 
-## 6. Testing and validation
+The backend can call CraftX for interview questions and report organization when `CRAFTX_API_KEY` is set and `CARETAI_AI_ENABLED` is not disabled. Optional `CRAFTX_API_URL` and `CRAFTX_MODEL` override provider defaults. Keep the key on the backend and out of Git and the frontend. Without a configured key, or when a provider response fails validation, the intake uses a controlled deterministic fallback. AI output requires clinical review and must not diagnose or prescribe.
 
-The project includes backend API tests for the conversation flow and draft report behavior:
+## 9. Feature status
 
-```bash
-cd backend
-python -m unittest discover -s tests -p "test_*.py"
+### Current demo flows and integrations
+- Landing page and patient, caregiver, and doctor registration/sign-in screens use local backend accounts and cookie sessions.
+- Patient visit listing, intake chat, transcript retrieval, confirmation, and draft saving call the local API. Structured facts include source references and statuses; unresolved details appear for review rather than being silently invented.
+- The intake pipeline tracks question coverage, extracts facts, screens for urgent safety concerns, and can use CraftX with a deterministic fallback.
+- Voice UI uses browser speech recognition and speech synthesis where supported; microphone access and browser support are required. Some follow-up and other UI flows still use demo data.
+- Doctor and admin interfaces include demo content and verification states. Doctor accounts are currently redirected to the verification page instead of entering the doctor dashboard; this is not a completed clinician-review or verification workflow.
+- SQLite stores users, sessions, visits, messages, and reports. Supabase migration files are present, but cloud hosting and production database controls are not configured.
+
+These are prototype workflows, not secure production healthcare integrations. Production deployment and medical safeguards remain unfinished.
+
+### Patient Confirmation allergy fix
+The current working-tree fix in `backend/app/pipeline/clinical_facts.py` recognizes both `rash` and `rashes`, including `skin rashes`, as reported reactions and associates a follow-up reaction with the known allergy. The reaction retains its source message and is not flagged for clarification when reported; an allergy without a reported reaction remains unknown and requires clarification. The frontend fact type includes an optional `related_allergy` field. Regression coverage is in `backend/tests/test_pipeline_modules.py`.
+
+Previous verification of this fix reported **2 new regression tests passed**, covering `I get a rash.`, `I get rashes.`, `My allergy causes skin rashes.`, and an allergy without a reaction. The full backend suite passed **78 tests**; the frontend TypeScript check and production build passed. Vite emitted configuration and large-chunk warnings. An initial concurrent verification attempt hit local thread/memory limits; sequential reruns passed. **Live CraftX was not tested**; these allergy regressions use deterministic extraction, not a live provider. Production records were not modified during the fix. These are results from that verification, not a claim that the checks were rerun for this README edit.
+
+To run the backend suite with an isolated test database, from `backend/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Frontend validation is done through the project build scripts:
+The API tests create temporary SQLite databases; keep any manual tests and migrations isolated from the existing application database too.
 
-```bash
-cd frontend
-npm run build
+## 10. Development workflow
+
+Recommended workflow:
+
+1. Open the repository root.
+2. Run frontend commands from `frontend/`; use `backend/` for backend commands.
+3. Install dependencies:
+   ```powershell
+   cd E:\Desktop\CaretAI\frontend
+   npm.cmd install
+   ```
+4. Start the app:
+   ```powershell
+   cd E:\Desktop\CaretAI\frontend
+   npm.cmd run dev
+   ```
+5. Make changes in `frontend/src/`.
+6. Run a TypeScript check when needed:
+   ```powershell
+   cd E:\Desktop\CaretAI\frontend
+   npx tsc --noEmit
+   ```
+7. Build for production:
+   ```powershell
+   cd E:\Desktop\CaretAI\frontend
+   npm.cmd run build
+   ```
+8. Preview the production build:
+   ```powershell
+   cd E:\Desktop\CaretAI\frontend
+   npm.cmd run preview
+   ```
+9. Check Git status without touching unrelated files:
+   ```powershell
+   git status --short
+   git diff -- README.md
+   git diff -- frontend
+   ```
+
+## 11. Summary
+
+CARETAI includes a React + TypeScript frontend connected to a local FastAPI/SQLite demo backend for account sessions and patient intake. The backend saves patient/caregiver conversations and drafts, and optionally uses CraftX with a deterministic fallback. Doctor verification and some UI flows remain demos; cloud hosting and production medical safeguards are not complete. Run the frontend from `frontend/` and the backend from `backend/`.
+
+## 12. Exact commands documented
+
+```powershell
+cd E:\Desktop\CaretAI\frontend
+npm.cmd install
+npm.cmd run dev
 ```
 
-## 7. Security and clinical safety notes
+## 13. Unresolved package-manager inconsistency
 
-- AI-generated summaries are support tools and should be reviewed by a clinician.
-- The app is not meant to diagnose patients or prescribe medication.
-- Sensitive patient information should remain restricted and only accessible through appropriate roles.
-- Report drafts preserve patient-reported facts and uncertainty instead of inventing clinical conclusions.
-
-## 8. Supabase and database
-
-The repo includes migration assets for database setup:
-
-- `supabase/migrations/0001_initial_schema.sql`
-
-These files are part of the project’s persistence and schema setup work, alongside the local SQLite-based FastAPI demo workflow.
-
-## 9. Notes
-
-- Repository guidance for contributors is in `AGENTS.md`.
-- The build and runtime commands in this README should be run from the correct project directory; the frontend should not be started from the repository root.
-- The project is a working demo and educational implementation, not a production healthcare deployment.
-
+The repository currently contains `frontend/package-lock.json`, but no `frontend/pnpm-lock.yaml`. `.mise.toml` lists `pnpm`, which creates a lockfile/tooling inconsistency. For this repo, npm is the safest documented package manager until the configuration is reconciled.

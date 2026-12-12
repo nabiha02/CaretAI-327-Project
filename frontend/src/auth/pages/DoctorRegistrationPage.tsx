@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -8,7 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useNavigate } from "react-router";
-import { beginDemoRegistration } from "../services/demoAuth";
+import { registerAccount } from "../../app/api";
+import { useAuth } from "../AuthContext";
 import { CaretaiBrand } from "../components/CaretaiBrand";
 import "../styles/doctor-registration.css";
 
@@ -138,6 +138,7 @@ function formatFileSize(bytes: number) {
 
 export default function DoctorRegistrationPage() {
   const navigate = useNavigate();
+  const { setUser } = useAuth();
   const [step, setStep] = useState(1);
   const [highestStep, setHighestStep] = useState(1);
   const [values, setValues] = useState<DoctorValues>(initialValues);
@@ -148,16 +149,13 @@ export default function DoctorRegistrationPage() {
   const [fileError, setFileError] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const submitTimer = useRef<number | null>(null);
-
-  useEffect(() => () => {
-    if (submitTimer.current) window.clearTimeout(submitTimer.current);
-  }, []);
 
   const updateValue = (name: DoctorField, value: string | boolean) => {
     setValues((current) => ({ ...current, [name]: value }));
     if (errors[name]) setErrors((current) => ({ ...current, [name]: undefined }));
+    setAuthError("");
   };
 
   const handleInput = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -261,7 +259,7 @@ export default function DoctorRegistrationPage() {
     selectFile(event.dataTransfer.files[0]);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isLoading) return;
 
@@ -279,25 +277,21 @@ export default function DoctorRegistrationPage() {
     }
 
     setIsLoading(true);
-    submitTimer.current = window.setTimeout(() => {
-      beginDemoRegistration({
-        name: values.fullName,
-        email: values.email,
+    setAuthError("");
+    try {
+      const user = await registerAccount({
+        full_name: values.fullName.trim(),
+        email: values.email.trim(),
+        password: values.password,
         role: "doctor",
-        doctorProfile: {
-          qualification: values.qualification,
-          licensingAuthority: values.licensingAuthority,
-          licenseNumber: values.licenseNumber,
-        },
       });
-      navigate("/auth/verify-email?role=doctor", {
-        state: {
-          email: values.email.trim(),
-          accountType: "doctor",
-          demoRegistration: true,
-        },
-      });
-    }, 1000);
+      setUser(user);
+      navigate("/auth/doctor-verification", { replace: true });
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not create your account. Please try again.");
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const passwordChecks = {
@@ -509,6 +503,7 @@ export default function DoctorRegistrationPage() {
               </section>
             )}
 
+            {authError && <p className="doctor-register-field__error" role="alert">{authError}</p>}
             <div className="doctor-register-navigation">
               {step > 1 ? (
                 <button className="doctor-register-secondary" type="button" onClick={() => chooseStep(step - 1)} disabled={isLoading}><ArrowIcon back /> Back</button>
@@ -517,11 +512,11 @@ export default function DoctorRegistrationPage() {
                 <button className="doctor-register-primary" type="button" onClick={continueToNextStep}>Continue <ArrowIcon /></button>
               ) : (
                 <button className="doctor-register-primary" type="submit" disabled={isLoading}>
-                  {isLoading ? <><span className="doctor-register-spinner" /> Preparing demo…</> : <>Submit Registration <ArrowIcon /></>}
+                  {isLoading ? <><span className="doctor-register-spinner" /> Creating account…</> : <>Submit Registration <ArrowIcon /></>}
                 </button>
               )}
             </div>
-            <p className="doctor-register-form-note">Frontend prototype only. No account, document upload, or credential review occurs.</p>
+            <p className="doctor-register-form-note">Your account is saved securely. Professional details and documents stay in this browser and are not submitted; doctor access remains pending review.</p>
           </form>
         </div>
       </section>

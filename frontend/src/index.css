@@ -5933,6 +5933,12 @@ footer {
   font-size: 8px;
 }
 
+.consultation-progress small {
+  color: var(--ink-soft);
+  font-size: 7px;
+  line-height: 1.4;
+}
+
 .consultation-side-panel > .button {
   width: 100%;
   margin-top: auto;
@@ -6023,6 +6029,30 @@ footer {
   font-size: 9px;
   font-weight: 700;
   cursor: pointer;
+}
+
+.voice-preferences, .voice-draft {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin: 12px 0;
+  text-align: left;
+}
+
+.voice-preferences label, .voice-draft label {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.voice-preferences select, .voice-draft textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  color: var(--ink);
+  background: white;
+  font: inherit;
 }
 
 .voice-information-column {

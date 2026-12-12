@@ -17,20 +17,4 @@ logs/
 # repo root IS the workspace root, so these land inside this repo rather than
 # beside it.
 /.plugins/
-/.opencode-skills
-
-node_modules/
-dist/
-build/
-.cache/
-.env*
-.vite/
-vite.config.*.timestamp-*
-*.tsbuildinfo
-*-debug.log*
-logs/
-*.log
-.claude-replay.*
-.tmp-*
-/.plugins/
-/.opencode-skills
+/.opencode-skills/
