@@ -114,6 +114,26 @@ def database_connection() -> Iterator[sqlite3.Connection]:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS reports_visit_id_idx ON reports(visit_id, id);
+            CREATE TABLE IF NOT EXISTS patient_care_plans (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                plan_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS patient_care_plans_owner_idx
+                ON patient_care_plans(owner_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS patient_uploads (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK(kind IN ('prescription', 'test_report')),
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS patient_uploads_owner_idx
+                ON patient_uploads(owner_id, created_at DESC);
             """
         )
 
