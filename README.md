@@ -1,5 +1,13 @@
 # CARETAI
 
+## Local merged version
+
+This copy integrates the care-plan page and records into the patient portal. Care plans and uploaded records are stored in this copy's SQLite database and scoped to the signed-in patient/caregiver account; the original PostgreSQL care-plan source is preserved in `backend/care_plan_original/`. Existing data from other installations is not imported. This is a local prototype, not a production medical system: don't use real patient data.
+
+From `backend/`, install `requirements.txt` into a Python virtual environment and run `CARETAI_FRONTEND_ORIGINS=http://127.0.0.1:18443 python -m uvicorn app.main:app --host 127.0.0.1 --port 18000`. From `frontend/`, run `npm ci`, then `VITE_API_BASE_URL=http://127.0.0.1:18000 npm run dev -- --host 127.0.0.1 --port 18443`. Open http://127.0.0.1:18443 and register or sign in. Records can be uploaded without a care plan.
+
+The doctor-side plan authoring workflow is not implemented. A local operator can import an existing, validated JSON plan for a registered account using `python import_care_plan.py ACCOUNT_EMAIL path/to/plan.json` from `backend/`. This is an operator command, not doctor authentication. The original sample file is available in `backend/care_plan_original/`; it is not loaded automatically. The original docs below describe the base project and may mention its original ports and static care-plan screen.
+
 ## Clinical Analysis for Responsive Evaluation & Tracking using AI
 
 CARETAI is a healthcare demo application designed to help patients, caregivers, and doctors collect and organize care information in a structured way. The experience guides conversations, turns patient-reported details into organized visit information, and presents that information for clinician review. It does not independently diagnose conditions, prescribe medication, or replace clinical judgment. The AI component in this project is used to collect and organize information for doctor review; the final diagnosis, treatment decision, and prescribing authority remain with the doctor.
