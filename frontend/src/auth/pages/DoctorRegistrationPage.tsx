@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useNavigate } from "react-router";
-import { registerAccount } from "../../app/api";
+import { DOCTOR_SPECIALTIES, localDoctorDemo, registerAccount } from "../../app/api";
 import { useAuth } from "../AuthContext";
 import { CaretaiBrand } from "../components/CaretaiBrand";
 import "../styles/doctor-registration.css";
@@ -38,8 +38,8 @@ const maxFileSize = 10 * 1024 * 1024;
 const allowedFileTypes = ["application/pdf", "image/jpeg", "image/png"];
 const allowedExtensions = ["pdf", "jpg", "jpeg", "png"];
 const stepFields: Record<number, DoctorField[]> = {
-  1: ["fullName", "email", "password", "confirmPassword", "phone", "country"],
-  2: ["professionalTitle", "qualification", "specialty", "licensingAuthority", "licenseNumber", "registrationCountry", "yearsOfPractice", "institution"],
+  1: ["fullName", "email", "password", "confirmPassword", "phone", "country", "specialty"],
+  2: ["professionalTitle", "qualification", "licensingAuthority", "licenseNumber", "registrationCountry", "yearsOfPractice", "institution"],
   3: ["accurateInformation", "acceptedTerms"],
 };
 const initialValues: DoctorValues = {
@@ -173,8 +173,9 @@ export default function DoctorRegistrationPage() {
       }
       if (!values.confirmPassword) nextErrors.confirmPassword = "Confirm your password.";
       else if (values.password !== values.confirmPassword) nextErrors.confirmPassword = "Passwords do not match.";
-      if (!values.phone.trim()) nextErrors.phone = "Enter your phone number.";
-      if (!values.country) nextErrors.country = "Select your country or location.";
+      if (!values.specialty) nextErrors.specialty = "Select your specialty.";
+      if (!localDoctorDemo && !values.phone.trim()) nextErrors.phone = "Enter your phone number.";
+      if (!localDoctorDemo && !values.country) nextErrors.country = "Select your country or location.";
     }
     if (targetStep === 2) {
       if (!values.professionalTitle.trim()) nextErrors.professionalTitle = "Enter your professional title.";
@@ -263,9 +264,11 @@ export default function DoctorRegistrationPage() {
     event.preventDefault();
     if (isLoading) return;
 
-    const allErrors = { ...errorsForStep(1), ...errorsForStep(2), ...errorsForStep(3) };
+    const allErrors = localDoctorDemo
+      ? errorsForStep(1)
+      : { ...errorsForStep(1), ...errorsForStep(2), ...errorsForStep(3) };
     setErrors(allErrors);
-    const currentFileError = licenseFile ? validateFile(licenseFile) : "Add your license or registration certificate.";
+    const currentFileError = localDoctorDemo ? "" : licenseFile ? validateFile(licenseFile) : "Add your license or registration certificate.";
     setFileError(currentFileError);
 
     if (Object.keys(allErrors).length || currentFileError) {
@@ -284,9 +287,10 @@ export default function DoctorRegistrationPage() {
         email: values.email.trim(),
         password: values.password,
         role: "doctor",
+        specialty: values.specialty,
       });
       setUser(user);
-      navigate("/auth/doctor-verification", { replace: true });
+      navigate(user.role === "doctor" ? (localDoctorDemo ? "/doctor/dashboard" : "/auth/doctor-verification") : "/patient/dashboard", { replace: true });
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not create your account. Please try again.");
     } finally {
@@ -305,12 +309,12 @@ export default function DoctorRegistrationPage() {
       <section className="doctor-register-story">
         <CaretaiBrand />
         <div className="doctor-register-story__copy">
-          <span>VERIFIED PROFESSIONAL WORKSPACE</span>
+          <span>{localDoctorDemo ? "LOCAL DOCTOR DEMO" : "VERIFIED PROFESSIONAL WORKSPACE"}</span>
           <h1>Clinical context, ready for your <em>review.</em></h1>
           <p>Join a workspace designed to keep patient-reported information clear while keeping clinical decisions with the doctor.</p>
         </div>
-        <CredentialJourney />
-        <p className="doctor-register-story__note">Professional access requires credential review.</p>
+        {!localDoctorDemo && <CredentialJourney />}
+        <p className="doctor-register-story__note">{localDoctorDemo ? "Local demo access does not verify professional credentials." : "Professional access requires credential review."}</p>
       </section>
 
       <section className="doctor-register-panel">
@@ -327,7 +331,7 @@ export default function DoctorRegistrationPage() {
             <p>Register to review patient-reported information and manage doctor-led care plans through CARETAI.</p>
           </header>
 
-          <nav className="doctor-register-steps" aria-label="Registration progress">
+          {!localDoctorDemo && <nav className="doctor-register-steps" aria-label="Registration progress">
             {[
               ["Personal", "Personal Details"],
               ["Professional", "Professional Details"],
@@ -351,7 +355,7 @@ export default function DoctorRegistrationPage() {
                 </button>
               );
             })}
-          </nav>
+          </nav>}
 
           <form onSubmit={submit} noValidate>
             {step === 1 && (
@@ -381,14 +385,20 @@ export default function DoctorRegistrationPage() {
                       <button type="button" onClick={() => setShowConfirmPassword((current) => !current)} aria-label={showConfirmPassword ? "Hide confirmed password" : "Show confirmed password"} aria-pressed={showConfirmPassword}><EyeIcon hidden={showConfirmPassword} /></button>
                     </div>
                   </DoctorFieldControl>
-                  <DoctorFieldControl name="phone" label="Phone number" error={errors.phone} required>
+                  <DoctorFieldControl name="specialty" label="Specialty" error={errors.specialty} required>
+                    <select id="doctor-specialty" name="specialty" value={values.specialty} onChange={handleInput} aria-invalid={Boolean(errors.specialty)} aria-describedby="doctor-specialty-error">
+                      <option value="">Select your specialty</option>
+                      {DOCTOR_SPECIALTIES.map(([name, description]) => <option key={name} value={name}>{name} — {description}</option>)}
+                    </select>
+                  </DoctorFieldControl>
+                  {!localDoctorDemo && <><DoctorFieldControl name="phone" label="Phone number" error={errors.phone} required>
                     <input id="doctor-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" value={values.phone} onChange={handleInput} aria-invalid={Boolean(errors.phone)} aria-describedby="doctor-phone-error" placeholder="+880 1XXX XXXXXX" />
                   </DoctorFieldControl>
                   <DoctorFieldControl name="country" label="Country / location" error={errors.country} required>
                     <select id="doctor-country" name="country" autoComplete="country-name" value={values.country} onChange={handleInput} aria-invalid={Boolean(errors.country)} aria-describedby="doctor-country-error">
                       <option value="">Select your location</option><option>Bangladesh</option><option>India</option><option>United Kingdom</option><option>United States</option><option>Other</option>
                     </select>
-                  </DoctorFieldControl>
+                  </DoctorFieldControl></>}
                 </div>
               </section>
             )}
@@ -405,9 +415,6 @@ export default function DoctorRegistrationPage() {
                   </DoctorFieldControl>
                   <DoctorFieldControl name="qualification" label="Medical qualification" error={errors.qualification} required>
                     <input id="doctor-qualification" name="qualification" value={values.qualification} onChange={handleInput} aria-invalid={Boolean(errors.qualification)} aria-describedby="doctor-qualification-error" placeholder="e.g. MBBS or equivalent" />
-                  </DoctorFieldControl>
-                  <DoctorFieldControl name="specialty" label="Specialty" error={errors.specialty}>
-                    <input id="doctor-specialty" name="specialty" value={values.specialty} onChange={handleInput} aria-describedby="doctor-specialty-error" placeholder="e.g. Internal Medicine" />
                   </DoctorFieldControl>
                   <DoctorFieldControl name="licensingAuthority" label="Registration / licensing authority" error={errors.licensingAuthority} required>
                     <input id="doctor-licensingAuthority" name="licensingAuthority" value={values.licensingAuthority} onChange={handleInput} aria-invalid={Boolean(errors.licensingAuthority)} aria-describedby="doctor-licensingAuthority-error" placeholder="Official authority name" />
@@ -508,15 +515,15 @@ export default function DoctorRegistrationPage() {
               {step > 1 ? (
                 <button className="doctor-register-secondary" type="button" onClick={() => chooseStep(step - 1)} disabled={isLoading}><ArrowIcon back /> Back</button>
               ) : <span />}
-              {step < 3 ? (
+              {!localDoctorDemo && step < 3 ? (
                 <button className="doctor-register-primary" type="button" onClick={continueToNextStep}>Continue <ArrowIcon /></button>
               ) : (
                 <button className="doctor-register-primary" type="submit" disabled={isLoading}>
-                  {isLoading ? <><span className="doctor-register-spinner" /> Creating account…</> : <>Submit Registration <ArrowIcon /></>}
+                  {isLoading ? <><span className="doctor-register-spinner" /> Creating account…</> : <>{localDoctorDemo ? "Create account" : "Submit Registration"} <ArrowIcon /></>}
                 </button>
               )}
             </div>
-            <p className="doctor-register-form-note">Your account is saved securely. Professional details and documents stay in this browser and are not submitted; doctor access remains pending review.</p>
+            <p className="doctor-register-form-note">{localDoctorDemo ? "Local demo only: professional credentials are not verified. Do not use real patient data." : "Your account is saved securely. Professional details and documents stay in this browser and are not submitted; doctor access remains pending review."}</p>
           </form>
         </div>
       </section>

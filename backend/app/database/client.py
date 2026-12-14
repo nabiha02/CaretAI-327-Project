@@ -53,8 +53,11 @@ def database_connection() -> Iterator[sqlite3.Connection]:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     try:
+        # executescript otherwise commits each schema change before later upgrades.
+        # Keep all additive upgrades atomic, including legacy public-ID backfills.
         connection.executescript(
             """
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 full_name TEXT NOT NULL,
@@ -71,6 +74,23 @@ def database_connection() -> Iterator[sqlite3.Connection]:
                 expires_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id);
+            -- Access is provisioned explicitly; existing users are never assigned automatically.
+            CREATE TABLE IF NOT EXISTS doctor_patient_assignments (
+                doctor_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                patient_owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                assigned_at TEXT NOT NULL,
+                PRIMARY KEY (doctor_id, patient_owner_id)
+            );
+            CREATE TRIGGER IF NOT EXISTS validate_doctor_patient_assignment_insert
+            BEFORE INSERT ON doctor_patient_assignments
+            WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.doctor_id AND role = 'doctor')
+              OR NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.patient_owner_id AND role IN ('patient', 'caregiver'))
+            BEGIN SELECT RAISE(ABORT, 'Invalid doctor-patient assignment'); END;
+            CREATE TRIGGER IF NOT EXISTS validate_doctor_patient_assignment_update
+            BEFORE UPDATE OF doctor_id, patient_owner_id ON doctor_patient_assignments
+            WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.doctor_id AND role = 'doctor')
+              OR NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.patient_owner_id AND role IN ('patient', 'caregiver'))
+            BEGIN SELECT RAISE(ABORT, 'Invalid doctor-patient assignment'); END;
             CREATE TABLE IF NOT EXISTS visits (
                 id TEXT PRIMARY KEY,
                 owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -114,6 +134,16 @@ def database_connection() -> Iterator[sqlite3.Connection]:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS reports_visit_id_idx ON reports(visit_id, id);
+            -- One chosen doctor per visit; unlike legacy owner assignments this
+            -- does not grant access to the patient's other visits.
+            CREATE TABLE IF NOT EXISTS visit_doctor_assignments (
+                visit_id PRIMARY KEY REFERENCES visits(id) ON DELETE RESTRICT,
+                doctor_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                selection_method TEXT NOT NULL CHECK (selection_method IN ('patient', 'caretai')),
+                assigned_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS visit_doctor_assignments_doctor_idx
+                ON visit_doctor_assignments(doctor_id, visit_id);
             """
         )
 
@@ -122,6 +152,7 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         _ensure_column(connection, "users", "patient_name", "TEXT")
         _ensure_column(connection, "users", "patient_date_of_birth", "TEXT")
         _ensure_column(connection, "users", "caregiver_relationship", "TEXT")
+        _ensure_column(connection, "users", "specialty", "TEXT")
         _ensure_column(connection, "visits", "owner_id", "TEXT REFERENCES users(id) ON DELETE SET NULL")
         connection.execute("CREATE INDEX IF NOT EXISTS visits_owner_created_idx ON visits(owner_id, created_at)")
         _ensure_column(connection, "visits", "intake_step", "INTEGER NOT NULL DEFAULT 0")
@@ -133,6 +164,7 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         _ensure_public_ids(connection, "visits")
         _ensure_public_ids(connection, "messages")
         _ensure_public_ids(connection, "reports")
+        connection.commit()
         yield connection
         connection.commit()
     except Exception:

@@ -14,6 +14,7 @@ from app.main import app
 from app.pipeline.intake_state import IntakeState
 from app.pipeline.orchestration import _select_turn_question
 from app.pipeline.clinical_question_bank import matching_complaints
+from app.pipeline.safety_checks import assess_safety
 
 
 class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -56,6 +57,11 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     def answer_for_question(self, question_id, concern=""):
         answers = {
+            "throat_swallowing": "I can swallow water and saliva, but it is painful.",
+            "throat_onset": "It began yesterday.",
+            "throat_associated": "No fever, cough, or other symptoms.",
+            "throat_previous": "No, I have never had a similar throat problem before.",
+            "throat_severity": "It is moderate, about 4 out of 10.",
             "onset": "It began yesterday.",
             "other_details": "No other symptoms or details.",
             "prior_episode": "No, I have not had this same concern before.",
@@ -142,6 +148,94 @@ class AIIntakeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             turn = response.json()
         self.assertNotEqual(turn["progress"]["status"], "collecting", "interview did not reach a clinical disposition")
         return turn
+
+    async def test_throat_followups_use_complaint_and_answers_without_provider(self):
+        started = self.client.post("/conversations", json={"main_concern": "Hello"}).json()
+        visit_id = started["visit"]["id"]
+        first = self.client.post(
+            f"/conversations/{visit_id}/messages",
+            json={"text": "My throat hurts and I have a fever since yesterday."},
+        ).json()
+        self.assertEqual(first["visit"]["mainConcern"], "Sore throat")
+        self.assertIn("swallow", first["next_question"].casefold())
+        second = self.client.post(
+            f"/conversations/{visit_id}/messages",
+            json={"text": "I can swallow liquids and saliva, but it is painful."},
+        ).json()
+        self.assertNotIn("swallow", second["next_question"].casefold())
+        self.assertNotIn("begin", second["next_question"].casefold())
+        self.assertIn("throat", second["next_question"].casefold())
+        self.assertEqual(second["progress"]["coverage"]["domains"]["throat_onset"], "covered")
+        self.assertEqual(second["progress"]["coverage"]["domains"]["throat_swallowing"], "covered")
+
+    async def test_complete_throat_intake_keeps_required_coverage(self):
+        started = self.client.post("/conversations", json={"main_concern": "I have a sore throat."}).json()
+        final = self.finish_local_interview(started["visit"]["id"], started)
+        self.assertTrue(final["progress"]["coverage"]["completion_ready"])
+        self.assertFalse(final["progress"]["stopped_for_safety"])
+        self.assertIsNotNone(final["draft_report"])
+
+    async def test_throat_opening_prefilled_facts_and_bangla_fallback(self):
+        started = self.client.post("/conversations", json={
+            "main_concern": "Sore throat since yesterday. I can swallow water and saliva."
+        }).json()
+        self.assertNotIn("swallow", started["next_question"].casefold())
+        self.assertNotIn("begin", started["next_question"].casefold())
+        self.assertEqual(started["progress"]["coverage"]["domains"]["throat_swallowing"], "covered")
+        bangla = self.client.post("/conversations", json={
+            "main_concern": "আমার গলা ব্যথা", "language": "বাংলা"
+        }).json()
+        self.assertIn("গিলতে", bangla["next_question"])
+
+    async def test_throat_unrelated_swallowing_answer_stays_unanswered(self):
+        started = self.client.post("/conversations", json={"main_concern": "My throat hurts."}).json()
+        turn = self.client.post(
+            f"/conversations/{started['visit']['id']}/messages", json={"text": "I have a headache."}
+        ).json()
+        self.assertNotEqual(turn["progress"]["coverage"]["domains"]["throat_swallowing"], "covered")
+        field = next(item for item in turn["visit"]["notMentioned"] if item.get("question_id") == "throat_swallowing")
+        self.assertEqual(field["status"], "unanswered")
+
+    async def test_throat_ai_uses_prior_answer_and_bank_when_provider_fails(self):
+        os.environ["CARETAI_AI_ENABLED"] = "true"
+        replies = [
+            {"action": "ask_question", "domain_id": "throat_swallowing", "question": "How is swallowing affected by your sore throat?", "reason": "Check swallowing."},
+            {"action": "ask_question", "domain_id": "throat_severity", "question": "How severe is the throat pain when you swallow?", "reason": "Clarify severity after painful swallowing."},
+        ]
+        captured = []
+
+        async def provider(messages, **kwargs):
+            captured.append(messages)
+            return json.dumps(replies.pop(0))
+
+        with patch("app.services.ai_service._post_completion", new=AsyncMock(side_effect=provider)):
+            started = self.client.post("/conversations", json={"main_concern": "Throat pain since yesterday."}).json()
+            turn = self.client.post(
+                f"/conversations/{started['visit']['id']}/messages",
+                json={"text": "I can swallow liquids and saliva, but it hurts."},
+            ).json()
+        self.assertEqual(turn["next_question"], "How severe is the throat pain when you swallow?")
+        history = json.loads(captured[1][-1]["content"])["previous_questions_and_patient_answers"]
+        self.assertEqual(history[-1]["answer"], "I can swallow liquids and saliva, but it hurts.")
+
+        with patch("app.services.ai_intake.generate_next_interview_turn", new=AsyncMock(return_value=None)):
+            fallback = self.client.post("/conversations", json={"main_concern": "My throat hurts."}).json()
+        self.assertIn("swallow", fallback["next_question"].casefold())
+
+    async def test_throat_safety_stops_on_urgent_reports(self):
+        for urgent in (
+            "I cannot swallow my saliva", "No fever and I can't swallow my saliva",
+            "I can't swallow anything", "My throat is swelling", "I have difficulty breathing",
+        ):
+            with self.subTest(urgent=urgent):
+                started = self.client.post("/conversations", json={"main_concern": "My throat hurts."}).json()
+                turn = self.client.post(
+                    f"/conversations/{started['visit']['id']}/messages", json={"text": urgent}
+                ).json()
+                self.assertTrue(turn["progress"]["stopped_for_safety"])
+                self.assertIsNone(turn["next_question"])
+                self.assertIn("urgent", turn["assistant_message"]["text"].casefold())
+        self.assertFalse(assess_safety("I can swallow my saliva and have no difficulty breathing").urgent)
 
     async def test_complaints_can_start_with_different_tailored_questions(self):
         examples = [

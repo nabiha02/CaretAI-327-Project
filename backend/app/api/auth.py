@@ -5,6 +5,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel
 
 from app.core.auth import (
     SESSION_COOKIE_NAME,
@@ -16,7 +17,7 @@ from app.core.auth import (
     verify_password,
 )
 from app.database.client import database_connection
-from app.schemas.auth import AuthRegistration, AuthUser, AuthCredentials
+from app.schemas.auth import AuthRegistration, AuthUser, AuthCredentials, DoctorSpecialty
 
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
@@ -26,6 +27,8 @@ CurrentUser = Annotated[dict[str, str], Depends(current_user)]
 @router.post("/register", response_model=AuthUser, status_code=status.HTTP_201_CREATED)
 def register_account(request: AuthRegistration, response: Response):
     """Create a unique account, hash its password, and establish a session."""
+    if request.specialty is not None and request.role != "doctor":
+        raise HTTPException(status_code=422, detail="Only doctors can select a specialty")
     user_id = str(uuid4())
     password_hash = hash_password(request.password)
     try:
@@ -33,8 +36,8 @@ def register_account(request: AuthRegistration, response: Response):
             connection.execute(
                 """INSERT INTO users (
                        id, full_name, email, password_hash, role, date_of_birth,
-                       patient_name, patient_date_of_birth, caregiver_relationship, created_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+                       patient_name, patient_date_of_birth, caregiver_relationship, specialty, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
                 (
                     user_id,
                     request.full_name,
@@ -45,6 +48,7 @@ def register_account(request: AuthRegistration, response: Response):
                     request.patient_name,
                     request.patient_date_of_birth.isoformat() if request.patient_date_of_birth else None,
                     request.caregiver_relationship,
+                    request.specialty,
                 ),
             )
             raw_token = create_session(connection, user_id)
@@ -65,6 +69,7 @@ def register_account(request: AuthRegistration, response: Response):
         "patient_name": request.patient_name,
         "patient_date_of_birth": request.patient_date_of_birth,
         "caregiver_relationship": request.caregiver_relationship,
+        "specialty": request.specialty,
     }
 
 
@@ -74,7 +79,7 @@ def sign_in(request: AuthCredentials, response: Response):
     with database_connection() as connection:
         row = connection.execute(
             """SELECT id, full_name, email, password_hash, role, date_of_birth,
-                      patient_name, patient_date_of_birth, caregiver_relationship
+                      patient_name, patient_date_of_birth, caregiver_relationship, specialty
                FROM users WHERE email = ?""",
             (request.email,),
         ).fetchone()
@@ -83,7 +88,7 @@ def sign_in(request: AuthCredentials, response: Response):
         raw_token = create_session(connection, str(row["id"]))
         user = {key: row[key] for key in (
             "id", "full_name", "email", "role", "date_of_birth", "patient_name",
-            "patient_date_of_birth", "caregiver_relationship",
+            "patient_date_of_birth", "caregiver_relationship", "specialty",
         )}
 
     response.set_cookie(SESSION_COOKIE_NAME, raw_token, **session_cookie_settings())
@@ -94,6 +99,19 @@ def sign_in(request: AuthCredentials, response: Response):
 def get_session_user(user: CurrentUser):
     """Return the authenticated account without credential material."""
     return user
+
+
+class SpecialtyUpdate(BaseModel):
+    specialty: DoctorSpecialty
+
+
+@router.put("/specialty", response_model=AuthUser)
+def update_specialty(request: SpecialtyUpdate, user: CurrentUser):
+    if user.role != "doctor":
+        raise HTTPException(status_code=403, detail="Doctor access required")
+    with database_connection() as connection:
+        connection.execute("UPDATE users SET specialty=? WHERE id=? AND role='doctor'", (request.specialty, user.id))
+    return user.model_copy(update={"specialty": request.specialty})
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

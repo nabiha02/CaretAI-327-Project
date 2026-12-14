@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from app.database.client import database_connection
-from app.pipeline.conversation_summary import derive_main_concern, has_substantive_concern
+from app.pipeline.conversation_summary import derive_main_concern, extract_main_concern, has_substantive_concern
 from app.pipeline.draft_generation import build_draft_report
 from app.pipeline.clinical_facts import extract_clinical_facts
 from app.pipeline.clinical_question_bank import domains_for_concern, explicit_coverage_ids, matching_complaints
@@ -52,7 +52,8 @@ async def suggest_initial_question(
         logger.info("interview_fallback reason=craftx_disabled_or_unconfigured")
         return _controlled_fallback("craftx_disabled_or_unconfigured")
     prefilled = extract_reliable_prefilled_facts(main_concern)
-    question_concern = main_concern if matching_complaints(main_concern) else historical_concern or main_concern
+    primary_concern = extract_main_concern(main_concern)
+    question_concern = primary_concern if matching_complaints(primary_concern) else historical_concern or primary_concern
     state = IntakeState(
         covered_fact_ids=frozenset({"main_concern", *prefilled.keys()}),
         main_concern=question_concern,
@@ -119,7 +120,8 @@ async def suggest_followup_question(
         [*messages, {"author": "Patient", "text": patient_text}],
         visit.get("mainConcern"),
     )
-    question_concern = concern if matching_complaints(concern) else historical_concern or concern
+    primary_concern = extract_main_concern(concern)
+    question_concern = primary_concern if matching_complaints(primary_concern) else historical_concern or primary_concern
     prefilled = (
         extract_reliable_prefilled_facts(patient_text)
         if pending_question.get("key") == "mainConcern" and has_substantive_concern(concern)

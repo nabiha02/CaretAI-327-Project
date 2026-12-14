@@ -885,6 +885,45 @@
   .patient-review-metadata__grid { gap: 12px; }
 }
 
+/* Doctor selection uses the same quiet teal palette as the confirmed summary. */
+.doctor-choice { margin: 0 0 20px; padding: 22px 24px; border: 1px solid #d7e8e3; border-radius: 18px; background: #fff; box-shadow: 0 8px 26px rgba(31, 75, 65, .06); color: #183c37; }
+.doctor-choice__header { display: flex; align-items: flex-start; gap: 13px; }
+.doctor-choice__header > div { min-width: 0; flex: 1; }
+.doctor-choice__icon, .doctor-choice__assigned-icon { display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center; border: 1px solid #cfe8df; border-radius: 14px; background: #eaf6f2; color: #137468; }
+.doctor-choice__eyebrow, .doctor-choice__assigned div > span { display: block; color: #43786e; font-size: 10px; font-weight: 750; letter-spacing: .08em; line-height: 1.4; }
+.doctor-choice__header h2 { margin: 4px 0 3px; font-size: 20px; font-weight: 700; line-height: 1.25; }
+.doctor-choice__header p { margin: 0; color: #607772; font-size: 13px; line-height: 1.5; }
+.doctor-choice__badge { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; padding: 6px 10px; border-radius: 999px; background: #e7f5ed; color: #246a4b; font-size: 11px; font-weight: 700; }
+.doctor-choice__content { margin-top: 20px; }
+.doctor-choice__status { display: flex; align-items: flex-start; gap: 9px; padding: 11px 13px; border: 1px solid #d8eae6; border-radius: 10px; background: #f2f9f6; color: #315e55; font-size: 12px; line-height: 1.5; }
+.doctor-choice__status svg, .doctor-choice__notice svg { flex: 0 0 auto; margin-top: 1px; }
+.doctor-choice__status.is-fallback { border-color: #efdfba; background: #fff9ec; color: #70521d; }
+.doctor-choice__form { display: flex; align-items: flex-end; gap: 12px; margin-top: 16px; }
+.doctor-choice__field { flex: 1; min-width: 0; }
+.doctor-choice__field label { display: block; margin: 0 0 7px; color: #294b45; font-size: 12px; font-weight: 700; }
+.doctor-choice__select-wrap { position: relative; display: block; }
+.doctor-choice__select-wrap select { width: 100%; min-height: 46px; appearance: none; padding: 10px 40px 10px 13px; border: 1px solid #b8d1c9; border-radius: 10px; background: #fff; color: #1c403a; font: inherit; font-size: 14px; cursor: pointer; }
+.doctor-choice__select-wrap select:focus-visible { outline: 3px solid #83c4b5; outline-offset: 2px; border-color: #147a6b; }
+.doctor-choice__select-wrap svg { position: absolute; right: 13px; top: 50%; width: 18px; height: 18px; transform: translateY(-50%); fill: none; stroke: #397269; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.doctor-choice__form .button { min-height: 46px; padding: 10px 20px; white-space: nowrap; }
+.doctor-choice__form .button:focus-visible, .doctor-choice__content > .button:focus-visible { outline: 3px solid #83c4b5; outline-offset: 3px; }
+.doctor-choice__assigned { display: flex; align-items: center; gap: 13px; margin-top: 20px; padding: 15px; border: 1px solid #cfe7dc; border-radius: 12px; background: #f3faf6; }
+.doctor-choice__assigned strong { display: block; margin-top: 4px; color: #174d41; font-size: 16px; overflow-wrap: anywhere; }
+.doctor-choice__assigned p { margin: 3px 0 0; color: #58716a; font-size: 13px; }
+.doctor-choice__empty, .doctor-choice__error { margin: 12px 0; color: #765322; font-size: 13px; line-height: 1.5; }
+.doctor-choice__error { padding: 10px 12px; border: 1px solid #efc9c3; border-radius: 9px; background: #fff4f2; color: #873c32; }
+.doctor-choice__notices { display: grid; gap: 9px; margin-top: 20px; padding-top: 16px; border-top: 1px solid #e7efec; }
+.doctor-choice__notice { display: flex; align-items: flex-start; gap: 9px; color: #57736c; }
+.doctor-choice__notice--safety { color: #735b2e; }
+.doctor-choice__notice p { margin: 0; font-size: 12px; line-height: 1.55; }
+@media (max-width: 600px) {
+  .doctor-choice { padding: 18px; }
+  .doctor-choice__header { flex-wrap: wrap; }
+  .doctor-choice__header > div { flex-basis: calc(100% - 60px); }
+  .doctor-choice__badge { margin-left: 57px; }
+  .doctor-choice__form { align-items: stretch; flex-direction: column; }
+  .doctor-choice__form .button { width: 100%; }
+}
 @media print {
   .patient-summary-redesign { box-shadow: none; border: 0; }
   .patient-summary-redesign .patient-original-answers:not([open]) { display: none; }

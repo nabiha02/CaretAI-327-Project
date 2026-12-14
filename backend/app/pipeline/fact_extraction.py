@@ -105,6 +105,11 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         value,
     )
     patterns = {
+        "throat_swallowing": r"\b(?:swallow(?:ing)?|saliva|spit|liquids?|drink(?:ing)?|painful|no difficulty|no problem)\b|(?:গিলতে|লালা|পানি)",
+        "throat_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|(?:\d+|one|two|three|four|five|a few|several)\s+(?:hours?|days?|weeks?)\s+ago)\b|(?:গতকাল|আজ|দিন ধরে)",
+        "throat_associated": r"\b(?:fever|cough|rash|symptoms?|headache|earache|runny nose)\b|(?:জ্বর|কাশি|লক্ষণ)",
+        "throat_severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10)\b|^\s*(?:10|[0-9])\s*[.!]?\s*$",
+        "throat_previous": r"\b(?:before|previous|previously|never|first time|similar|again|no)\b|(?:আগে|প্রথম|না)",
         "severity": r"\b(?:mild|moderate|severe|\d{1,2}\s*(?:/|out of)\s*10|intensity|severity)\b",
         "eye_onset": r"\b(?:since|for|started|began|today|yesterday|last night|this morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)\b",
         "eye_laterality": r"\b(?:left|right|both|one)\s+eyes?\b|^\s*(?:left|right|both)\s*[.!]?\s*$",
@@ -179,7 +184,7 @@ def _answer_matches_domain(question_id: str, text: str) -> bool:
         "cough_previous", "chest_previous", "eye_vision", "eye_injury",
         "eye_appearance", "eye_previous", "common_medical_history",
         "common_medications", "common_allergies", "fever_neurologic_clarification",
-        "fever_hydration", "fever_contacts",
+        "fever_hydration", "fever_contacts", "throat_associated", "throat_previous",
     }:
         return True
     return bool(re.search(pattern, value))

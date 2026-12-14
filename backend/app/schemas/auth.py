@@ -9,6 +9,12 @@ from pydantic import BaseModel, Field, field_validator
 
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
+DoctorSpecialty = Literal[
+    "General Medicine", "Cardiology", "Dermatology", "Endocrinology",
+    "Gastroenterology", "Neurology", "Orthopedics", "Pediatrics",
+    "Pulmonology", "Psychiatry", "Obstetrics and Gynecology", "Other",
+]
+
 
 class AuthCredentials(BaseModel):
     email: str = Field(..., min_length=3, max_length=320)
@@ -39,6 +45,7 @@ class AuthRegistration(AuthCredentials):
     patient_name: str | None = Field(default=None, max_length=120)
     patient_date_of_birth: date | None = None
     caregiver_relationship: str | None = Field(default=None, max_length=80)
+    specialty: DoctorSpecialty | None = None
 
     @field_validator("full_name")
     @classmethod
@@ -81,3 +88,4 @@ class AuthUser(BaseModel):
     patient_name: str | None = None
     patient_date_of_birth: date | None = None
     caregiver_relationship: str | None = None
+    specialty: DoctorSpecialty | None = None
