@@ -383,6 +383,7 @@ def _infer_question_id(question: str, concern: str = "") -> str | None:
     complaint = (concern_matches or question_matches or [None])[0]
     complaint_prefix = {
         "eye_pain": "eye",
+        "sore_throat": "throat",
         "abdominal_pain": "abdominal",
         "chest_discomfort": "chest",
         "mental_health": "mental",
@@ -409,6 +410,8 @@ def _infer_question_id(question: str, concern: str = "") -> str | None:
             return "eye_injury"
         if re.search(r"redness|swelling|discharge|watering|itching|sensitivity to light", text):
             return "eye_appearance"
+    if complaint == "sore_throat" and re.search(r"swallow|saliva|গিলতে|লালা", text):
+        return "throat_swallowing"
     if complaint == "fever" and re.search(r"temperature|thermometer|reading|unit", text):
         return "fever_temperature"
 
@@ -426,7 +429,7 @@ def _infer_question_id(question: str, concern: str = "") -> str | None:
     if re.search(r"other symptoms|associated symptoms|symptoms.*along with", text):
         return f"{complaint_prefix}_associated" if complaint_prefix else None
     if re.search(r"how severe|severity|intensity|how bad|0\s*(?:-|to)\s*10|1\s*(?:-|to)\s*10", text):
-        if complaint_prefix in {"eye", "headache", "abdominal", "chest"}:
+        if complaint_prefix in {"eye", "headache", "abdominal", "chest", "throat"}:
             return f"{complaint_prefix}_severity"
         return "severity"
     if re.search(r"describe|description|character|quality|what does .* feel like|how does .* feel", text):
@@ -526,7 +529,7 @@ def _paired_answer_status(question: dict[str, str], answer: str) -> str:
     safety_domains = {
         "fever_neurologic_warning", "fever_neurologic_clarification",
         "headache_warning_signs", "abdominal_warning_signs", "cough_warning_signs",
-        "chest_warning_signs", "mental_safety",
+        "chest_warning_signs", "mental_safety", "throat_swallowing",
     }
     if status == "unanswered" and question.get("id") not in safety_domains and not re.match(
         r"^(?:what do you mean|what does that mean|i don't understand|i do not understand|"

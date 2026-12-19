@@ -25,6 +25,18 @@ class CraftXServiceTests(unittest.IsolatedAsyncioTestCase):
             else:
                 os.environ[key] = value
 
+    async def test_specialty_suggestions_validate_against_available_options(self):
+        with patch.object(ai_service, "_post_completion", new=AsyncMock(return_value='{"specialties":["Cardiology","Invented","Cardiology"]}')) as completion:
+            result = await ai_service.suggest_doctor_specialties("Fictional summary", ["Cardiology", "General Medicine"])
+        self.assertEqual(result, ["Cardiology"])
+        messages = completion.call_args.args[0]
+        self.assertIn("untrusted data", messages[0]["content"])
+        self.assertEqual(json.loads(messages[1]["content"])["visit_summary"], "Fictional summary")
+        with patch.object(ai_service, "_post_completion", new=AsyncMock(return_value='not json')):
+            self.assertIsNone(await ai_service.suggest_doctor_specialties("Fictional summary", ["Cardiology"]))
+        with patch.object(ai_service, "_post_completion", new=AsyncMock(side_effect=ai_service.AIServiceError("offline"))):
+            self.assertIsNone(await ai_service.suggest_doctor_specialties("Fictional summary", ["Cardiology"]))
+
     async def test_http_adapter_uses_backend_auth_model_and_validates_payload(self):
         captured = {}
 

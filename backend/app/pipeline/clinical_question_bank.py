@@ -69,6 +69,18 @@ def _domain(
 
 
 CLINICAL_QUESTION_BANK: dict[str, dict[str, Any]] = {
+    "sore_throat": {
+        "label": "Sore throat",
+        "terms": (r"\bsore throat\b", r"\bthroat (?:pain|ache|hurts?|is sore|is hurting|has been hurting)\b", r"\bpain in (?:my |the )?throat\b", r"গলা(?:র|য়|য়)?\s*ব্যথা"),
+        "completion_domains": ("throat_swallowing", "throat_onset", "throat_associated", "throat_previous"),
+        "domains": (
+            _domain("throat_swallowing", "Swallowing", 105, "How does the throat pain affect swallowing liquids or your saliva?", "গলার ব্যথায় পানি বা নিজের লালা গিলতে কী অসুবিধা হচ্ছে?", ("Ability to swallow liquids and saliva",), ("Unable to swallow saliva",)),
+            _domain("throat_onset", "Onset and course", 100, "When did the throat pain begin, and has it changed since then?", "গলার ব্যথা কখন শুরু হয়েছে, এবং এরপর কি বদলেছে?", ("Onset and course",)),
+            _domain("throat_associated", "Associated symptoms", 92, "Have you noticed fever, cough, or any other symptoms with the throat pain?", "গলার ব্যথার সঙ্গে জ্বর, কাশি বা অন্য কোনো লক্ষণ হয়েছে কি?", ("Associated symptoms reported or denied",)),
+            _domain("throat_severity", "Pain severity", 84, "How severe is the throat pain at its worst?", "গলার ব্যথা সবচেয়ে বেশি হলে কতটা তীব্র?", ("Patient-reported severity",)),
+            _domain("throat_previous", "Previous episodes", 64, "Have you had a similar throat problem before?", "আগে কি একই ধরনের গলার সমস্যা হয়েছে?", ("Previous similar episodes",)),
+        ),
+    },
     "eye_pain": {
         "label": "Eye pain",
         "terms": (r"\beye pain\b", r"\b(?:pain|ache) in (?:my |the )?(?:(?:left|right|both) )?eye\b", r"\b(?:my |the )?eye (?:hurts?|is aching)\b", r"\bocular pain\b", r"\beyeache\b", r"চোখ(?:ের|ে)?\s*ব্যথা"),
@@ -246,6 +258,14 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
     if re.search(r"\b(?:maybe|possibly|perhaps|might be|could be|not sure|unsure|uncertain)\b", value):
         return set()
     covered: set[str] = set()
+    if (
+        "sore_throat" in matching_complaints(complaint)
+        and re.search(r"\b(?:can|able to) swallow\b", value)
+        and re.search(r"\b(?:liquids?|water)\b", value)
+        and re.search(r"\b(?:saliva|spit)\b", value)
+        and not re.search(r"\b(?:no|not|never|can't|cannot|can not|unable)\b", value)
+    ):
+        covered.add("throat_swallowing")
     onset = re.search(
         r"\b(?:since\s+(?:yesterday|today|last\s+night|this\s+morning|\d+\s+(?:hours?|days?|weeks?)\s+ago)|"
         r"for\s+(?:about\s+)?(?:\d+|one|two|three|four|five|a\s+few|several)\s+(?:hours?|days?|weeks?)|"
@@ -262,6 +282,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
                 "cough": "cough_onset",
                 "chest_discomfort": "chest_onset",
                 "eye_pain": "eye_onset",
+                "sore_throat": "throat_onset",
                 "mental_health": "mental_onset",
             }[complaint_id])
     severity_reported = bool(re.search(
@@ -288,6 +309,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
             "headache": ("headache_severity",),
             "abdominal_pain": ("abdominal_severity",),
             "chest_discomfort": ("chest_severity",),
+            "sore_throat": ("throat_severity",),
         }.get(complaint_id, ())
         character_domains = {
             "headache": ("headache_character",),
@@ -318,6 +340,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
                 "cough": ("cough_character",),
                 "chest_discomfort": (),
                 "eye_pain": (),
+                "sore_throat": (),
                 "mental_health": (),
             }[complaint_id])
     if "abdominal_pain" in matching_complaints(complaint) and re.search(
@@ -345,6 +368,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
                 "fever": "fever_associated", "headache": "headache_associated",
                 "abdominal_pain": "abdominal_associated", "cough": "cough_associated",
                 "chest_discomfort": "chest_associated", "mental_health": "mental_function",
+                "sore_throat": "throat_associated",
             }.get(complaint_id)
             if domain_id:
                 covered.add(domain_id)
@@ -360,6 +384,7 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
         "headache": re.compile(r"^headache$", re.I),
         "cough": re.compile(r"^cough$", re.I),
         "chest_discomfort": re.compile(r"^chest (?:discomfort|pain)$", re.I),
+        "sore_throat": re.compile(r"^sore throat$", re.I),
     }
     redundant_associated_symptoms = {
         "cough": re.compile(r"^(?:shortness of breath|difficulty breathing|wheezing)$", re.I),
@@ -396,6 +421,8 @@ def explicit_coverage_ids(complaint: str, text: str) -> set[str]:
         "mental_health": ("mental_safety", r"\b(?:suicidal thoughts?|thoughts? of (?:hurting|harming) (?:myself|someone else))\b"),
     }
     for complaint_id in matching_complaints(complaint):
+        if complaint_id not in warning_patterns:
+            continue
         domain_id, pattern = warning_patterns[complaint_id]
         if re.search(pattern, value):
             covered.add(domain_id)

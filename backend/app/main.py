@@ -42,6 +42,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(doctor.router)
 app.include_router(visits.router)
 app.include_router(messages.router)
 app.include_router(reports.router)

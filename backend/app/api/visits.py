@@ -1,9 +1,10 @@
 """API routes for patient visits."""
 
-from typing import Annotated, List
+from typing import Annotated, List, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
 from app.core.auth import current_user
 from app.database.client import database_connection
@@ -13,8 +14,9 @@ from app.pipeline.intake_state import IntakeState
 from app.schemas.auth import AuthUser
 from app.schemas.visit import VisitConfirmation, VisitCreate, VisitResponse, VisitListItem
 from app.services.ai_intake import refresh_report_with_ai
+from app.services.ai_service import suggest_doctor_specialties
 from app.services.conversation import save_draft_report
-from app.services.storage import get_intake_state, get_visit, insert_visit, list_messages, list_visits, update_visit
+from app.services.storage import _visit_storage_id, get_intake_state, get_visit, insert_visit, list_messages, list_visits, update_visit, utc_now
 
 router = APIRouter(prefix="/visits", tags=["visits"])
 CurrentUser = Annotated[AuthUser, Depends(current_user)]
@@ -40,25 +42,111 @@ def list_all_visits(user: CurrentUser):
         raise HTTPException(status_code=500, detail="Could not load visits") from exc
 
 
+class DoctorChoice(BaseModel):
+    method: Literal["patient", "caretai"]
+    doctor_id: UUID | None = None
+
+
+def _confirmed_selection_context(connection, visit_id: UUID, user: AuthUser):
+    if user.role not in ("patient", "caregiver"):
+        raise HTTPException(status_code=403, detail="Patient access required")
+    visit = get_visit(connection, visit_id, owner_id=user.id)
+    if visit is None:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    review = visit.get("review") or {}
+    if visit.get("status") != "Confirmed" or review.get("patientConfirmed") is not True:
+        raise HTTPException(status_code=409, detail="Confirm the visit before choosing a doctor")
+    storage_id = _visit_storage_id(connection, visit_id)
+    current = connection.execute(
+        "SELECT u.id, u.full_name, u.specialty FROM visit_doctor_assignments a JOIN users u ON u.id=a.doctor_id WHERE a.visit_id=?",
+        (storage_id,),
+    ).fetchone()
+    report = connection.execute(
+        "SELECT summary FROM reports WHERE visit_id=? AND status='Draft' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        (storage_id,),
+    ).fetchone()
+    doctors = connection.execute(
+        "SELECT id, full_name, specialty FROM users WHERE role='doctor' AND specialty IS NOT NULL ORDER BY lower(full_name), id"
+    ).fetchall()
+    return storage_id, dict(current) if current else None, (report["summary"] if report and report["summary"] else visit.get("summary") or ""), [dict(row) for row in doctors]
+
+
+async def _suggested_doctors(summary: str, doctors: list[dict]) -> tuple[list[dict], bool]:
+    available = list(dict.fromkeys(row["specialty"] for row in doctors))
+    specialties = await suggest_doctor_specialties(summary, available)
+    if not specialties:
+        # No unsupported clinical guess: let the patient choose from the directory.
+        return doctors, False
+    order = {specialty: index for index, specialty in enumerate(specialties)}
+    return sorted((row for row in doctors if row["specialty"] in order), key=lambda row: order[row["specialty"]]), True
+
+
+@router.get("/{visit_id}/doctor-options")
+async def doctor_options(visit_id: UUID, user: CurrentUser):
+    with database_connection() as connection:
+        _, current, summary, doctors = _confirmed_selection_context(connection, visit_id, user)
+    if current:
+        return {"assigned": current, "doctors": [], "suggestions_available": False}
+    options, suggested = await _suggested_doctors(summary, doctors)
+    return {"assigned": None, "doctors": options, "suggestions_available": suggested}
+
+
+@router.post("/{visit_id}/doctor")
+async def select_visit_doctor(visit_id: UUID, choice: DoctorChoice, user: CurrentUser):
+    with database_connection() as connection:
+        _, current, summary, doctors = _confirmed_selection_context(connection, visit_id, user)
+    if current:
+        raise HTTPException(status_code=409, detail="A doctor is already assigned to this visit")
+    if choice.method == "caretai":
+        options, suggested = await _suggested_doctors(summary, doctors)
+        if not suggested or not options:
+            raise HTTPException(status_code=503, detail="A suggestion is unavailable; please choose a doctor yourself")
+        doctor_id = options[0]["id"]
+    else:
+        doctor_id = str(choice.doctor_id) if choice.doctor_id else ""
+        if not any(row["id"] == doctor_id for row in doctors):
+            raise HTTPException(status_code=400, detail="Select an available doctor")
+    with database_connection() as connection:
+        storage_id, current, _, doctors = _confirmed_selection_context(connection, visit_id, user)
+        if current:
+            raise HTTPException(status_code=409, detail="A doctor is already assigned to this visit")
+        selected = next((row for row in doctors if row["id"] == doctor_id), None)
+        if selected is None:
+            raise HTTPException(status_code=409, detail="The selected doctor is no longer available")
+        connection.execute(
+            "INSERT INTO visit_doctor_assignments (visit_id, doctor_id, selection_method, assigned_at) VALUES (?, ?, ?, ?)",
+            (storage_id, doctor_id, choice.method, utc_now()),
+        )
+        return {"assigned": selected}
+
+
 @router.post("/{visit_id}/confirm")
 async def confirm_saved_visit(visit_id: UUID, request: VisitConfirmation, user: CurrentUser):
     """Persist the patient's confirmation and refresh the doctor-review draft."""
     try:
         with database_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             visit = get_visit(connection, visit_id, owner_id=user.id)
             if visit is None:
                 raise HTTPException(status_code=404, detail="Visit not found")
+            if visit.get("status") == "Reviewed":
+                raise HTTPException(status_code=409, detail="This visit has already been reviewed; start a follow-up to provide new information")
             stored_state = get_intake_state(connection, visit_id, owner_id=user.id)
             if stored_state is not None:
                 intake_state = IntakeState.from_visit(visit, stored_state)
                 if not intake_state.completed and not intake_state.stopped_for_safety:
                     raise HTTPException(status_code=409, detail="Please finish the patient interview before confirming")
 
+            previous_review = visit.get("review") or {}
             review = {
-                **(visit.get("review") or {}),
+                **previous_review,
                 "patientConfirmed": True,
                 "patientCorrections": request.reviewed_fields,
             }
+            # Keep the original submission time on repeat confirmations. Older
+            # confirmed visits have no trustworthy timestamp to reconstruct.
+            if not previous_review.get("patientConfirmed"):
+                review["patientConfirmedAt"] = utc_now()
             updates = {"status": "Confirmed", "review": review}
             not_mentioned = [dict(item) for item in (visit.get("notMentioned") or []) if isinstance(item, dict)]
             for label, value in request.reviewed_fields.items():

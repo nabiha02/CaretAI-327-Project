@@ -90,7 +90,7 @@ def current_user(raw_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NA
     with database_connection() as connection:
         row = connection.execute(
             """SELECT u.id, u.full_name, u.email, u.role, u.date_of_birth,
-                      u.patient_name, u.patient_date_of_birth, u.caregiver_relationship
+                      u.patient_name, u.patient_date_of_birth, u.caregiver_relationship, u.specialty
                FROM auth_sessions s JOIN users u ON u.id = s.user_id
                WHERE s.token_hash = ? AND s.expires_at > ?""",
             (token_hash, now),
@@ -102,5 +102,5 @@ def current_user(raw_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NA
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
     return AuthUser(**{key: row[key] for key in (
         "id", "full_name", "email", "role", "date_of_birth", "patient_name",
-        "patient_date_of_birth", "caregiver_relationship",
+        "patient_date_of_birth", "caregiver_relationship", "specialty",
     )})

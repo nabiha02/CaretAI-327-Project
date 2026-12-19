@@ -14,7 +14,7 @@ CARETAI is a healthcare demo application designed to help patients, caregivers, 
 
 ## 1. Project overview
 
-CARETAI combines a React + TypeScript + Vite frontend with a local FastAPI and SQLite backend to demonstrate how patient and caregiver information can be gathered, structured, and reviewed in a healthcare context. It remains a prototype and demo, not a production medical system.
+CARETAI combines a React + TypeScript + Vite frontend with a FastAPI backend using local SQLite by default or an explicitly configured shared Postgres database to demonstrate how patient and caregiver information can be gathered, structured, and reviewed in a healthcare context. It remains a prototype and demo, not a production medical system.
 
 Intended users:
 - Patients and caregivers recording symptoms or concerns
@@ -65,7 +65,7 @@ There is no `frontend/public/` directory in the current repository. The app does
 `frontend/dist/` is the generated production build output directory. It is created when the Vite production build runs and is ignored by Git according to the repository `.gitignore`.
 
 ### `backend/`
-`backend/` contains the FastAPI service, authentication, request/response schemas, clinical intake pipeline, CraftX adapter, and local persistence layer. Saved records use SQLite by default at `backend/data/caretai.sqlite3` (ignored by Git); set `CARETAI_DB_PATH` to select another database file. The repository also contains `supabase/migrations/`, but the running backend uses SQLite, not Supabase hosting or Supabase authentication.
+`backend/` contains the FastAPI service, authentication, request/response schemas, clinical intake pipeline, CraftX adapter, and persistence layer. SQLite remains the default at `backend/data/caretai.sqlite3` (ignored by Git); `CARETAI_DB_PATH` selects a different SQLite file. A separate backend-only Postgres schema supports a shared Supabase database as described below. The backend uses its own account sessions, not Supabase Auth.
 
 ## 3. Prerequisites
 
@@ -203,9 +203,28 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Reuse the existing `.venv` if already set up. Open `http://localhost:8000/docs` to inspect the API. Register or sign in using `/auth/register` or `/auth/login` before calling protected endpoints; `/auth/me` and `/auth/logout` manage the current session. `POST /conversations` starts an intake with `main_concern`, optional `mode`, `language`, and `reporter`; send answers to `POST /conversations/{visit_id}/messages`. Completing the guided questions saves a `Draft` report; `POST /conversations/{visit_id}/draft-report` can also save an incomplete draft. `GET /conversations/{visit_id}` returns the visit, transcript, and progress; `POST /visits/{visit_id}/confirm` saves patient review corrections and refreshes the draft. The `/visits`, `/messages`, and `/reports` routes use the same SQLite store.
+Reuse the existing `.venv` if already set up. Open `http://localhost:8000/docs` to inspect the API. Register or sign in using `/auth/register` or `/auth/login` before calling protected endpoints; `/auth/me` and `/auth/logout` manage the current session. `POST /conversations` starts an intake with `main_concern`, optional `mode`, `language`, and `reporter`; send answers to `POST /conversations/{visit_id}/messages`. Completing the guided questions saves a `Draft` report; `POST /conversations/{visit_id}/draft-report` can also save an incomplete draft. `GET /conversations/{visit_id}` returns the visit, transcript, and progress; `POST /visits/{visit_id}/confirm` saves patient review corrections and refreshes the draft. The `/visits`, `/messages`, and `/reports` routes use the same configured store.
 
-The backend uses password hashes and database-backed HttpOnly cookie sessions, and scopes visit access by owner. These are local-demo controls, not a claim of production security or complete doctor access. Do not use real patient information for demo or test runs. The default SQLite database may contain existing records: use `CARETAI_DB_PATH` for an isolated test database. Opening a database through the application can initialize or alter its schema; never point tests or migrations at production records.
+The backend uses password hashes and database-backed HttpOnly cookie sessions, and scopes visit access by owner. These are prototype controls, not a claim of production security or complete doctor access. Do not use real patient information for demo or test runs. The default SQLite database may contain existing records: use `CARETAI_DB_PATH` for an isolated test database. Opening SQLite through the application can initialize or alter its schema; never point tests or migrations at production records.
+
+### Shared Supabase Postgres setup
+
+This is a prototype for trusted groupmates, not production healthcare storage. Each groupmate runs their own backend, configured for the **same** database; accounts, sessions, visits, conversations, reports, care plans and attachments then persist in that database. Normal account and doctor-assignment access checks still apply; sharing a database does not automatically make one patient's visits visible to every account.
+
+1. Choose a **new, dedicated, empty** Supabase project for the team. Do not run this setup on a project containing records. In its SQL Editor, run `backend/supabase_caretai.sql` once. It creates the private `caretai` schema and fails if that schema already exists; it does not import or modify SQLite records. Do not run `supabase/migrations/0001_initial_schema.sql` or `0002_start_visit_chat.sql` for this backend: they use an incompatible Supabase Auth/profiles model. Existing Supabase schemas and data require a separately planned migration, not this script.
+2. Each groupmate installs the backend requirements (`pip install -r requirements.txt`); `psycopg[binary]` is needed for direct Postgres connections. Obtain the project's Postgres connection URI from Supabase's Connect dialog (the session pooler is useful on IPv4 networks). This is a **database** URI, not the project URL, anon key or service-role API key. Percent-encode special characters in the database password. Use TLS, preferably `sslmode=verify-full` with the appropriate trusted CA; at minimum use `sslmode=require`.
+3. On each machine, add the following to the existing ignored `backend/.env`, replacing the placeholder locally with the same project's secret URI. Do not put it in the frontend, source control, chat, screenshots, or logs; share credentials only through an approved secure channel. Process environment variables take precedence over `.env`.
+
+   ```dotenv
+   CARETAI_DB_BACKEND=postgres
+   CARETAI_DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require
+   ```
+
+4. Unset/remove `CARETAI_DB_PATH` when using Postgres; the backend rejects the ambiguous combination. Restart each FastAPI server, register or sign in, and verify with **fictional** data from two machines. To return to the unchanged local database, set `CARETAI_DB_BACKEND=sqlite` or remove it and restart; SQLite records are not copied automatically.
+
+> The database credential can read and change the shared database directly and bypasses application authorization; all holders must be trusted. The private schema is not intended for direct Supabase Data API access, and this backend does not use Supabase RLS or Supabase Auth for authorization. Do not expose the schema or credentials to browsers. HTTPS, secure cookies, access controls, backups and a security review are needed before handling real information.
+
+The normal unittest suite must use SQLite even when `.env` selects Postgres. From `backend/` set `$env:CARETAI_DB_BACKEND='sqlite'` and `$env:CARETAI_AI_ENABLED='false'` before running `python -m unittest discover -s tests`. Optional Postgres tests require a **disposable localhost** database with `backend/supabase_caretai.sql` installed; set `CARETAI_TEST_POSTGRES_URL` to its local URI and run `python -m unittest discover -s tests -p test_postgres_shared.py`. They create fictional rows and refuse non-local hosts. Never use a shared, real, or production database for tests.
 
 The backend can call CraftX for interview questions and report organization when `CRAFTX_API_KEY` is set and `CARETAI_AI_ENABLED` is not disabled. Optional `CRAFTX_API_URL` and `CRAFTX_MODEL` override provider defaults. Keep the key on the backend and out of Git and the frontend. Without a configured key, or when a provider response fails validation, the intake uses a controlled deterministic fallback. AI output requires clinical review and must not diagnose or prescribe.
 
@@ -217,7 +236,7 @@ The backend can call CraftX for interview questions and report organization when
 - The intake pipeline tracks question coverage, extracts facts, screens for urgent safety concerns, and can use CraftX with a deterministic fallback.
 - Voice UI uses browser speech recognition and speech synthesis where supported; microphone access and browser support are required. Some follow-up and other UI flows still use demo data.
 - Doctor and admin interfaces include demo content and verification states. Doctor accounts are currently redirected to the verification page instead of entering the doctor dashboard; this is not a completed clinician-review or verification workflow.
-- SQLite stores users, sessions, visits, messages, and reports. Supabase migration files are present, but cloud hosting and production database controls are not configured.
+- SQLite stores users, sessions, visits, messages, and reports by default. An opt-in private Postgres schema supports a shared Supabase project after the team configures it; it is separate from the older Supabase Auth migrations.
 
 These are prototype workflows, not secure production healthcare integrations. Production deployment and medical safeguards remain unfinished.
 
@@ -275,7 +294,7 @@ Recommended workflow:
 
 ## 11. Summary
 
-CARETAI includes a React + TypeScript frontend connected to a local FastAPI/SQLite demo backend for account sessions and patient intake. The backend saves patient/caregiver conversations and drafts, and optionally uses CraftX with a deterministic fallback. Doctor verification and some UI flows remain demos; cloud hosting and production medical safeguards are not complete. Run the frontend from `frontend/` and the backend from `backend/`.
+CARETAI includes a React + TypeScript frontend connected to a FastAPI demo backend using local SQLite or an explicitly configured shared Postgres database for account sessions and patient intake. The backend saves patient/caregiver conversations and drafts, and optionally uses CraftX with a deterministic fallback. Doctor verification and some UI flows remain demos; cloud hosting and production medical safeguards are not complete. Run the frontend from `frontend/` and the backend from `backend/`.
 
 ## 12. Exact commands documented
 

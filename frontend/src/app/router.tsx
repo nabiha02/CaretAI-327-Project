@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { localDoctorDemo } from "./api";
 import { createBrowserRouter, Navigate, useNavigate } from "react-router";
 import AdminAccessPage from "../admin/access/AdminAccessPage";
 import AdminApp from "../admin/layout/AdminApp";
@@ -21,7 +22,7 @@ function ProtectedRoute({ area, children }: { area: "patient" | "doctor"; childr
     return <Navigate to="/" replace />;
   }
   if (area === "doctor" && user.role !== "doctor") return <Navigate to="/" replace />;
-  if (area === "doctor") return <Navigate to="/auth/doctor-verification" replace />;
+  if (area === "doctor" && !localDoctorDemo) return <Navigate to="/auth/doctor-verification" replace />;
   return children;
 }
 

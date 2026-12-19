@@ -64,6 +64,7 @@ def has_substantive_concern(text: str) -> bool:
 
 
 _MAIN_CONCERN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Sore throat", re.compile(r"\b(?:sore throat|throat (?:pain|ache|hurts?|is sore|is hurting|has been hurting)|pain in (?:my |the )?throat)\b|গলা(?:র|য়|য়)?\s*ব্যথা", re.I)),
     ("Eye pain", re.compile(r"\b(?:eye pain|pain in (?:my |the )?(?:(?:left|right|both) )?eye|(?:my |the )?eye (?:hurts?|is aching)|ocular pain|eyeache)\b", re.I)),
     ("Abdominal pain", re.compile(r"\b(?:abdominal (?:pain|discomfort)|stomachache|stomach ache|stomach pain|belly pain|(?:my|the) stomach (?:hurts?|has been hurting)|(?:my|the) belly (?:hurts?|has been hurting))\b", re.I)),
     ("Headache", re.compile(r"\b(?:headaches?|head\s+aches?|migraine|head pain|(?:my|the) head hurts?)\b", re.I)),

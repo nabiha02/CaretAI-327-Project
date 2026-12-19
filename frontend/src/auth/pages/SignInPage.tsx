@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { signIn } from "../../app/api";
+import { localDoctorDemo, signIn } from "../../app/api";
 import { useAuth } from "../AuthContext";
 import { CaretaiBrand } from "../components/CaretaiBrand";
 import "../styles/sign-in.css";
@@ -169,7 +169,7 @@ export default function SignInPage() {
     try {
       const user = await signIn({ email: email.trim(), password });
       setUser(user);
-      navigate(user.role === "doctor" ? "/auth/doctor-verification" : "/patient/dashboard");
+      navigate(user.role === "doctor" ? (localDoctorDemo ? "/doctor/dashboard" : "/auth/doctor-verification") : "/patient/dashboard");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not sign in. Please try again.");
     } finally {

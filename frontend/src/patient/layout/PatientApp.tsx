@@ -7,10 +7,13 @@ import { PatientSidebar } from "../components/PatientSidebar";
 import { PatientHeader } from "../components/PatientHeader";
 import { LogoutConfirmation } from "../components/LogoutConfirmation";
 import { PreviousVisitContext } from "../components/PreviousVisitContext";
+import PatientCarePlans from "../components/PatientCarePlans";
 import { patientRoutes } from "../data/navigation";
 import "../styles/patient-review.css";
 import {
   confirmVisit as confirmVisitApi,
+  chooseVisitDoctor,
+  getDoctorOptions,
   createDraftReport,
   getConversation,
   getVisit,
@@ -21,6 +24,7 @@ import {
   type ApiVisit,
   type ApiVisitSummary,
   type ConversationProgress,
+  type DoctorOptions,
 } from "../../app/api";
 import { useAuth } from "../../auth/AuthContext";
 import CarePlan from "../care-plan/pages/CarePlan";
@@ -140,6 +144,66 @@ function getAnswerStatus(value: string): "Reported" | "Unknown" | "Declined" | "
 
 function describePatientReportedAnswers(answers: ReviewInformation): string {
   return `Concern: ${answers.concern}. Timeline: ${answers.timeline}. Reported symptoms: ${answers.symptoms}. Denied symptoms: ${answers.denied}. Additional information: ${answers.additional}. Relevant medical history: ${answers.healthHistory}. Current medicines: ${answers.medications}. Known allergies: ${answers.allergies}. Other missing information: ${answers.unknown}.`;
+}
+
+function DoctorSelection({ visitId }: { visitId: string }) {
+  const [options, setOptions] = useState<DoctorOptions | null>(null);
+  const [choice, setChoice] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setOptions(null);
+    setError("");
+    getDoctorOptions(visitId)
+      .then((result) => { if (active) setOptions(result); })
+      .catch((reason: Error) => { if (active) setError(reason.message); });
+    return () => { active = false; };
+  }, [visitId, attempt]);
+
+  const submitChoice = async () => {
+    if (!choice || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const result = await chooseVisitDoctor(visitId, choice);
+      setOptions({ assigned: result.assigned, doctors: [], suggestions_available: false });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not select a doctor.");
+    } finally { setSaving(false); }
+  };
+  return <section className="doctor-choice" aria-labelledby={`choose-doctor-title-${visitId}`}>
+    <header className="doctor-choice__header">
+      <span className="doctor-choice__icon"><Icon name="care" size={20} /></span>
+      <div><span className="doctor-choice__eyebrow">YOUR VISIT · DOCTOR REVIEW</span><h2 id={`choose-doctor-title-${visitId}`}>{options?.assigned ? "Your doctor" : "Choose a doctor"}</h2><p>{options?.assigned ? "A doctor has been selected for this confirmed visit." : "Choose who will review this confirmed visit."}</p></div>
+      {options?.assigned && <span className="doctor-choice__badge"><Icon name="checkDocument" size={14} /> Assigned</span>}
+    </header>
+    {options?.assigned ? <div className="doctor-choice__assigned" role="status">
+      <span className="doctor-choice__assigned-icon"><Icon name="checkDocument" size={20} /></span>
+      <div><span>DOCTOR FOR THIS VISIT</span><strong>{options.assigned.full_name}</strong><p>{options.assigned.specialty}</p></div>
+    </div> : <div className="doctor-choice__content">
+      {!options && !error && <div className="doctor-choice__status" role="status"><Icon name="clock" size={17} /><span>Finding doctors…</span></div>}
+      {options && <>
+        <div className={`doctor-choice__status ${options.suggestions_available ? "is-suggested" : "is-fallback"}`} role="status"><Icon name="info" size={17} /><span>{options.suggestions_available ? "Showing doctors for suggested specialties." : "Personalized suggestions are unavailable. You can select from the available doctors."}</span></div>
+        {options.doctors.length ? <div className="doctor-choice__form">
+          <div className="doctor-choice__field"><label htmlFor={`visit-doctor-${visitId}`}>Doctor</label><span className="doctor-choice__select-wrap"><select id={`visit-doctor-${visitId}`} value={choice} onChange={(event) => setChoice(event.target.value)}>
+            <option value="">Select a doctor</option>
+            {options.doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.full_name} — {doctor.specialty}</option>)}
+            <option value="__auto__" disabled={!options.suggestions_available}>Can't decide — let CARETAI choose{!options.suggestions_available ? " (unavailable)" : ""}</option>
+          </select><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg></span></div>
+          <Button disabled={!choice || saving} onClick={() => void submitChoice()}>{saving ? "Saving…" : "Confirm doctor"}</Button>
+        </div> : <p className="doctor-choice__empty">No matching doctor is available yet. Try again later.</p>}
+      </>}
+      {error && <div className="doctor-choice__error" role="alert">{error}</div>}
+      {(error || (options && !options.doctors.length)) && <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>}
+    </div>}
+    <div className="doctor-choice__notices">
+      <div className="doctor-choice__notice"><Icon name="shield" size={17} /><p>Your confirmed summary is sent to the configured AI service to suggest specialties. Selecting a doctor shares this visit with that doctor.</p></div>
+      <div className="doctor-choice__notice doctor-choice__notice--safety"><Icon name="info" size={17} /><p>CARETAI does not verify doctor credentials. Suggestions are not a diagnosis; do not wait for a review in an emergency.</p></div>
+    </div>
+  </section>;
 }
 
 export default function App() {
@@ -1829,6 +1893,7 @@ export default function App() {
                         ) : <div className="no-recommendations"><Icon name="clock" size={20} /><div><strong>No doctor recommendations yet</strong><p>Your visit is currently waiting for doctor review.</p></div></div>}
                       </section>
 
+                      {selectedVisit.status === "Confirmed" && <DoctorSelection key={selectedVisit.id} visitId={selectedVisit.id} />}
                       {selectedVisit.followup && <section className="visit-followup-section"><div><span>Follow-up</span><strong>{selectedVisit.followup.date}</strong><p>{selectedVisit.followup.instruction}</p></div><Button onClick={() => startFollowup(selectedVisit)}>Start Follow-up Visit <Icon name="arrow" size={13} /></Button></section>}
                       <footer className="visit-document-footer"><Icon name="shield" size={13} /> This tool collects information for a doctor; it does not provide a diagnosis.</footer>
                     </article>
@@ -1840,6 +1905,7 @@ export default function App() {
                   {!isSummary && <div className="visit-patient-line"><div className="avatar avatar--mini">{patientInitials}</div><span>Viewing visits for <strong>{patientName}</strong>{patientAgeLabel && <><i />{patientAgeLabel}</>}</span></div>}
                   {isSummary ? (
                     <>
+                      {activeVisit?.id === queryVisitId && activeVisit.status === "Confirmed" && <DoctorSelection key={activeVisit.id} visitId={activeVisit.id} />}
                       <article className="patient-summary-document patient-summary-redesign">
                         <header className="visit-document-brand"><div><span><Icon name="brand" size={21} /></span><div><strong>CARETAI</strong><small>Confirmed patient-reported summary</small></div></div><span className="summary-confirmed-label"><Icon name="checkDocument" size={13} /> {activeVisit?.status ?? "Confirmed"}</span></header>
                         <section className="patient-reported-panel">
@@ -2072,7 +2138,9 @@ export default function App() {
         <PatientHeader title="Care Plan" unreadCount={unreadCount} readIds={readNotificationIds} notificationsOpen={notificationsOpen} onToggleNotifications={() => setNotificationsOpen(!notificationsOpen)} onMenu={() => setMobileNavOpen(true)} onNavigate={navigatePatient} onOpenNotification={openNotification} onLogout={() => setLogoutModalOpen(true)} />
         <section className="care-plan-header care-plan-page-heading app-only"><div><div className="eyebrow">Doctor recommendations</div><div className="page-title">Care Plan</div><p>View your current recommendations and instructions from your doctor.</p></div></section>
 
-        <section className="care-plan-context app-only">
+        <PatientCarePlans patientName={patientName} onPrint={printCarePlan} />
+        {/* Retain the old demo markup, but never present its sample instructions as patient care. */}
+        {false && <><section className="care-plan-context app-only">
           <div className="care-plan-patient"><div className="avatar avatar--patient">{patientInitials}</div><div><span>Current patient</span><strong>{patientName}</strong>{patientAgeLabel && <p>{patientAgeLabel}</p>}</div></div>
           <div className="care-plan-update"><span className="recent-badge">Updated recently</span><div><span>Last updated</span><strong>September 28, 2026</strong></div><div><span>Updated by</span><strong>Doctor</strong></div></div>
           <div className="download-control">
@@ -2129,7 +2197,7 @@ export default function App() {
           </div>
 
           <footer className="care-plan-footer"><span><Icon name="shield" size={13} /> Recommendations shown here were provided by a doctor and cannot be edited by the patient.</span><span>This tool collects information for a doctor; it does not provide a diagnosis.</span></footer>
-        </div>
+        </div></>}
       </main>
 
       <LogoutConfirmation open={logoutModalOpen} onCancel={() => setLogoutModalOpen(false)} onConfirm={() => navigate("/logout")} />

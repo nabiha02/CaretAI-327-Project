@@ -2,6 +2,9 @@ import type { VisitRecord } from "../patient/types";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || `http://${window.location.hostname}:8000`).replace(/\/$/, "");
 
+// Only the local Vite development frontend bypasses the unfinished doctor review UI.
+export const localDoctorDemo = import.meta.env.DEV && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+
 export type PatientClinicalFact = {
   label: string;
   value: string;
@@ -128,7 +131,7 @@ export type ConversationMessageResult = {
   draft_report: ApiReport | null;
 };
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
@@ -164,6 +167,15 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
 export type AuthRole = "patient" | "caregiver" | "doctor";
 
+export const DOCTOR_SPECIALTIES = [
+  ["General Medicine", "general adult care"], ["Cardiology", "heart and circulation"],
+  ["Dermatology", "skin, hair and nails"], ["Endocrinology", "hormones and metabolism"],
+  ["Gastroenterology", "digestive system"], ["Neurology", "brain and nerves"],
+  ["Orthopedics", "bones and joints"], ["Pediatrics", "children's health"],
+  ["Pulmonology", "lungs and breathing"], ["Psychiatry", "mental health"],
+  ["Obstetrics and Gynecology", "pregnancy and reproductive health"], ["Other", "another specialty"],
+] as const;
+
 export type AuthUser = {
   id: string;
   full_name: string;
@@ -173,6 +185,7 @@ export type AuthUser = {
   patient_name?: string | null;
   patient_date_of_birth?: string | null;
   caregiver_relationship?: string | null;
+  specialty?: string | null;
 };
 
 export type AccountRegistration = {
@@ -184,6 +197,7 @@ export type AccountRegistration = {
   patient_name?: string | null;
   patient_date_of_birth?: string | null;
   caregiver_relationship?: string | null;
+  specialty?: string | null;
 };
 
 export function registerAccount(payload: AccountRegistration): Promise<AuthUser> {
@@ -211,6 +225,97 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
 
 export function signOut(): Promise<void> {
   return apiRequest<void>("/auth/logout", { method: "POST" });
+}
+
+export type DoctorVisit = {
+  id: string;
+  date: string;
+  status: "Confirmed" | "Reviewed";
+  recorded_at: string;
+  mode: string;
+  main_concern: string;
+  summary: string;
+  confirmed_summary: {
+    facts: { label: string; value: string; status: string; category: string }[];
+    reviewed_fields: Record<string, string>;
+  } | null;
+  report_summary: string | null;
+  submitted_at: string | null;
+  review_status: "Waiting for doctor review" | "Reviewed";
+  patient_attachment_count: number;
+  patient_response_count: number;
+};
+
+export type DoctorPatientSummary = {
+  id: string;
+  name: string | null;
+  latest_visit: DoctorVisit | null;
+  pending_reviews: number;
+  visits: DoctorVisit[];
+};
+
+export type SuggestedDoctor = { id: string; full_name: string; specialty: string };
+export type DoctorOptions = { assigned: SuggestedDoctor | null; doctors: SuggestedDoctor[]; suggestions_available: boolean };
+
+export function getDoctorOptions(visitId: string): Promise<DoctorOptions> {
+  return apiRequest<DoctorOptions>(`/visits/${encodeURIComponent(visitId)}/doctor-options`);
+}
+
+export function chooseVisitDoctor(visitId: string, choice: string): Promise<{ assigned: SuggestedDoctor }> {
+  return apiRequest(`/visits/${encodeURIComponent(visitId)}/doctor`, {
+    method: "POST", body: JSON.stringify(choice === "__auto__" ? { method: "caretai" } : { method: "patient", doctor_id: choice }),
+  });
+}
+
+export function updateDoctorSpecialty(specialty: string): Promise<AuthUser> {
+  return apiRequest<AuthUser>("/auth/specialty", { method: "PUT", body: JSON.stringify({ specialty }) });
+}
+
+export function listDoctorPatients(): Promise<DoctorPatientSummary[]> {
+  return apiRequest<DoctorPatientSummary[]>("/doctor/patients");
+}
+
+export function completeVisitReview(visitId: string): Promise<{ status: "Reviewed" }> {
+  return apiRequest(`/doctor/visits/${encodeURIComponent(visitId)}/review`, { method: "POST" });
+}
+
+export type CareMedication = {
+  name: string; instructions: string;
+  dose_size?: string; dose_unit?: string; morning?: string; noon?: string; night?: string;
+};
+export type CarePlan = {
+  instructions: string; diet: string; medications: CareMedication[];
+  revision: number; updated_at: string; updated_by: string;
+};
+export type CareAttachment = { id: string; filename: string; content_type: string; size: number; created_at: string };
+export type CareRequest = {
+  id: string; kind: "test" | "report" | "comment"; title: string; instructions: string;
+  created_at: string; doctor_name: string; response: string | null; responded_at: string | null;
+  attachments: CareAttachment[];
+};
+export type VisitCare = { plan: CarePlan | null; requests: CareRequest[] };
+const careUrl = (id: string) => `/doctor/visits/${encodeURIComponent(id)}`;
+export function getDoctorConversation(id: string): Promise<{ messages: ApiMessage[] }> {
+  return apiRequest(`${careUrl(id)}/conversation`);
+}
+export function getVisitCare(id: string): Promise<VisitCare> {
+  return apiRequest(`${careUrl(id)}/care`);
+}
+export function saveVisitCare(id: string, plan: Pick<CarePlan, "revision" | "instructions" | "diet" | "medications">): Promise<VisitCare> {
+  return apiRequest(`${careUrl(id)}/care`, { method: "PUT", body: JSON.stringify(plan) });
+}
+export function createVisitRequest(id: string, request: Pick<CareRequest, "kind" | "title" | "instructions">): Promise<VisitCare> {
+  return apiRequest(`${careUrl(id)}/requests`, { method: "POST", body: JSON.stringify(request) });
+}
+export function respondVisitRequest(visitId: string, requestId: string, response: string): Promise<VisitCare> {
+  return apiRequest(`${careUrl(visitId)}/requests/${encodeURIComponent(requestId)}/response`, { method: "POST", body: JSON.stringify({ response }) });
+}
+export function uploadVisitAttachment(visitId: string, requestId: string, file: File): Promise<VisitCare> {
+  const type = file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : file.name.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+  return apiRequest(`${careUrl(visitId)}/requests/${encodeURIComponent(requestId)}/attachments?filename=${encodeURIComponent(file.name)}`, { method: "POST", headers: { "Content-Type": type }, body: file });
+}
+export function visitAttachmentUrl(visitId: string, requestId: string, attachmentId: string, view = false): string {
+  return `${API_BASE_URL}${careUrl(visitId)}/requests/${encodeURIComponent(requestId)}/attachments/${encodeURIComponent(attachmentId)}${view ? "?view=true" : ""}`;
 }
 
 export function listVisits(): Promise<ApiVisitSummary[]> {

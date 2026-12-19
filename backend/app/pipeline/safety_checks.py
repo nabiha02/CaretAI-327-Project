@@ -12,6 +12,7 @@ _URGENT_SIGNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("severe bleeding", re.compile(r"\b(?:severe bleeding|heavy bleeding|bleeding (?:won't|will not|doesn't|does not) stop)\b", re.I)),
     ("ongoing seizure", re.compile(r"\b(?:having a seizure|seizure is happening|seizure won't stop|seizure will not stop)\b", re.I)),
     ("severe allergic reaction", re.compile(r"\b(?:throat (?:is )?swelling|tongue (?:is )?swelling|severe allergic reaction|anaphylaxis)\b", re.I)),
+    ("unable to swallow saliva", re.compile(r"\b(?:can't|cannot|can not|unable to) (?:even )?swallow (?:(?:my own |my |their |his |her |own )?(?:saliva|spit)|anything|at all)\b", re.I)),
     ("sudden vision loss", re.compile(r"\b(?:sudden(?:ly)?\s+(?:vision loss|loss of vision|cannot see)|suddenly went blind|lost vision suddenly)\b", re.I)),
     ("chemical eye exposure", re.compile(r"\b(?:chemical(?:s)? (?:got|splashed|splashed into|went) (?:in|into) (?:my )?eye|chemical exposure to (?:my )?eye)\b", re.I)),
     ("penetrating eye injury", re.compile(r"\b(?:object (?:is )?(?:stuck|embedded) in (?:my )?eye|something pierced (?:my )?eye|punctured (?:my )?eye)\b", re.I)),
@@ -21,6 +22,7 @@ _URGENT_SIGNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("severe bleeding", re.compile(r"(?:প্রচুর রক্তপাত|রক্তপাত বন্ধ হচ্ছে না)", re.I)),
     ("ongoing seizure", re.compile(r"(?:খিঁচুনি হচ্ছে|খিঁচুনি থামছে না)", re.I)),
     ("severe allergic reaction", re.compile(r"(?:গলা ফুলে|জিহ্বা ফুলে)", re.I)),
+    ("unable to swallow saliva", re.compile(r"(?:নিজের )?লালা গিলতে পারছি না|(?:নিজের )?লালা গিলতে পারছে না", re.I)),
 )
 _NEGATION_BEFORE = re.compile(
     r"\b(?:no|not|never|deny|denies|denied|without|don't|do not|doesn't|does not|"
@@ -177,7 +179,9 @@ def assess_safety(text: str, language: str = "English") -> SafetyAssessment:
     )
     for sign, pattern in _URGENT_SIGNS:
         for match in pattern.finditer(text):
-            if not _is_negated(text, match.start(), match.end()):
+            # Inability to swallow is already a negative-ability statement. An earlier
+            # denial of another symptom must not cancel it (e.g. "no fever and I can't swallow").
+            if sign == "unable to swallow saliva" or not _is_negated(text, match.start(), match.end()):
                 return SafetyAssessment(
                     urgent=True,
                     matched_sign=sign,
