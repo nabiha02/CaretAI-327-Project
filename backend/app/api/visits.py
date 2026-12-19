@@ -66,9 +66,9 @@ def _confirmed_selection_context(connection, visit_id: UUID, user: AuthUser):
         (storage_id,),
     ).fetchone()
     doctors = connection.execute(
-        "SELECT id, full_name, specialty FROM users WHERE role='doctor' AND specialty IS NOT NULL ORDER BY full_name COLLATE NOCASE, id"
+        "SELECT id, full_name, specialty FROM users WHERE role='doctor' AND specialty IS NOT NULL ORDER BY lower(full_name), id"
     ).fetchall()
-    return storage_id, dict(current) if current else None, (report[0] if report and report[0] else visit.get("summary") or ""), [dict(row) for row in doctors]
+    return storage_id, dict(current) if current else None, (report["summary"] if report and report["summary"] else visit.get("summary") or ""), [dict(row) for row in doctors]
 
 
 async def _suggested_doctors(summary: str, doctors: list[dict]) -> tuple[list[dict], bool]:

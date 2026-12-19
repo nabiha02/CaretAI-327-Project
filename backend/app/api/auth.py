@@ -18,6 +18,7 @@ from app.core.auth import (
 )
 from app.database.client import database_connection
 from app.schemas.auth import AuthRegistration, AuthUser, AuthCredentials, DoctorSpecialty
+from app.services.storage import utc_now
 
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
@@ -37,7 +38,7 @@ def register_account(request: AuthRegistration, response: Response):
                 """INSERT INTO users (
                        id, full_name, email, password_hash, role, date_of_birth,
                        patient_name, patient_date_of_birth, caregiver_relationship, specialty, created_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     user_id,
                     request.full_name,
@@ -49,6 +50,7 @@ def register_account(request: AuthRegistration, response: Response):
                     request.patient_date_of_birth.isoformat() if request.patient_date_of_birth else None,
                     request.caregiver_relationship,
                     request.specialty,
+                    utc_now(),
                 ),
             )
             raw_token = create_session(connection, user_id)

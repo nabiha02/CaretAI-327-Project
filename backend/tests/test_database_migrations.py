@@ -16,6 +16,20 @@ from app.services.storage import get_visit, insert_message, list_reports
 TABLES = {"users", "auth_sessions", "doctor_patient_assignments", "visits", "messages", "reports", "visit_doctor_assignments"}
 
 
+class DatabaseConfigurationTests(unittest.TestCase):
+    def test_ambiguous_sqlite_path_never_connects_to_postgres(self):
+        with patch.dict(os.environ, {"CARETAI_DB_BACKEND": "postgres", "CARETAI_DB_PATH": "isolated.sqlite3", "CARETAI_DATABASE_URL": "postgresql://example.invalid/db"}):
+            with self.assertRaisesRegex(RuntimeError, "Unset CARETAI_DB_PATH"):
+                with database_connection():
+                    self.fail("Unexpected connection")
+
+    def test_remote_postgres_requires_tls(self):
+        with patch.dict(os.environ, {"CARETAI_DB_BACKEND": "postgres", "CARETAI_DB_PATH": "", "CARETAI_DATABASE_URL": "postgresql://example.invalid/db?sslmode=disable"}):
+            with self.assertRaisesRegex(RuntimeError, "require TLS"):
+                with database_connection():
+                    self.fail("Unexpected connection")
+
+
 class DatabaseMigrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

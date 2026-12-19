@@ -10,7 +10,13 @@ import os
 from pathlib import Path
 import sqlite3
 from typing import Iterator
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+
+from dotenv import load_dotenv
+
+# Load only the backend's local server-side environment; never overwrite process settings.
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 
 DEFAULT_DATABASE_PATH = Path(__file__).resolve().parents[2] / "data" / "caretai.sqlite3"
@@ -41,9 +47,61 @@ def _ensure_column(connection: sqlite3.Connection, table: str, name: str, declar
         connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {declaration}')
 
 
+class _PostgresConnection:
+    """Small DB-API bridge for this application's parameterized SQLite-style SQL."""
+
+    is_postgres = True
+
+    def __init__(self, connection, integrity_error):
+        self.connection = connection
+        self.integrity_error = integrity_error
+
+    def execute(self, sql, parameters=()):
+        statement = sql.strip().upper()
+        # SQLite's IMMEDIATE mode serializes the care-workspace read/modify/write
+        # sequences. A transaction-scoped advisory lock provides the same guard
+        # across all CARETAI Postgres instances.
+        if statement in {"BEGIN", "BEGIN IMMEDIATE"}:
+            if statement == "BEGIN IMMEDIATE":
+                self.connection.execute("SELECT pg_advisory_xact_lock(433674581)")
+            return None
+        try:
+            return self.connection.execute(sql.replace("?", "%s"), parameters)
+        except self.integrity_error as exc:
+            raise sqlite3.IntegrityError("Database constraint violation") from exc
+
+
 @contextmanager
-def database_connection() -> Iterator[sqlite3.Connection]:
-    """Yield an initialized SQLite connection and always close it."""
+def database_connection() -> Iterator:
+    """Use SQLite by default, or the explicitly configured shared Postgres store."""
+    backend = os.getenv("CARETAI_DB_BACKEND", "sqlite").strip().lower()
+    if backend == "postgres":
+        # Existing isolated SQLite tests set this path. Never silently direct
+        # those tests (or any ambiguous configuration) to a shared database.
+        if os.getenv("CARETAI_DB_PATH", "").strip():
+            raise RuntimeError("Unset CARETAI_DB_PATH when using Postgres")
+        url = os.getenv("CARETAI_DATABASE_URL", "").strip()
+        if not url or not url.startswith(("postgresql://", "postgres://")):
+            raise RuntimeError("CARETAI_DATABASE_URL must be a PostgreSQL connection URL")
+        parts = urlsplit(url)
+        options = parse_qs(parts.query)
+        sslmode = options.get("sslmode", ["require"])[-1]
+        # Only a deliberately isolated local test server may disable TLS.
+        local = parts.hostname in {"localhost", "127.0.0.1", "::1"} and not ({"host", "hostaddr"} & options.keys())
+        if sslmode not in {"require", "verify-ca", "verify-full"} and not (local and sslmode == "disable"):
+            raise RuntimeError("Postgres connections must require TLS")
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise RuntimeError("Install the backend requirements for Postgres support") from exc
+        with psycopg.connect(url, sslmode=sslmode, row_factory=dict_row, prepare_threshold=None) as connection:
+            # SET LOCAL also works with transaction poolers, without leaking session state.
+            connection.execute("SET LOCAL search_path TO caretai")
+            yield _PostgresConnection(connection, psycopg.IntegrityError)
+        return
+    if backend != "sqlite":
+        raise RuntimeError("CARETAI_DB_BACKEND must be sqlite or postgres")
     configured_path = os.getenv("CARETAI_DB_PATH", "").strip()
     database_path = Path(configured_path) if configured_path else DEFAULT_DATABASE_PATH
     if str(database_path) != ":memory:":

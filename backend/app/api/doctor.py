@@ -56,8 +56,7 @@ def list_assigned_patients(user: CurrentUser):
     try:
         with database_connection() as connection:
             _ensure_care_tables(connection)
-            visit_columns = {row["name"] for row in connection.execute('PRAGMA table_info("visits")')}
-            visit_id_column = "public_id" if "public_id" in visit_columns else "id"
+            visit_id_column = _canonical_id_column(connection, "visits")
             rows = connection.execute(
                 f"""SELECT u.id AS owner_id, u.role, u.full_name, u.patient_name,
                           v."{visit_id_column}" AS visit_id, v.date, v.status, v.review,
@@ -77,7 +76,7 @@ def list_assigned_patients(user: CurrentUser):
                    WHERE d.id = ? AND d.role='doctor'
                      AND (EXISTS (SELECT 1 FROM doctor_patient_assignments a WHERE a.doctor_id=d.id AND a.patient_owner_id=u.id)
                           OR EXISTS (SELECT 1 FROM visit_doctor_assignments va JOIN visits av ON av.id=va.visit_id WHERE va.doctor_id=d.id AND av.owner_id=u.id))
-                   ORDER BY u.full_name COLLATE NOCASE, u.id, v.created_at DESC, v.rowid DESC""",
+                   ORDER BY lower(u.full_name), u.id, v.created_at DESC, v.rowid DESC""",
                 (user.id,),
             ).fetchall()
             patients: dict[str, dict] = {}
@@ -191,6 +190,9 @@ def _authorized_visit(connection, visit_id: UUID, user: AuthUser, *, doctor_only
 
 
 def _ensure_care_tables(connection):
+    # The dedicated Postgres schema is installed explicitly, never during requests.
+    if getattr(connection, "is_postgres", False):
+        return
     # Additive tables are initialized only when a care workspace is used.
     connection.execute("""CREATE TABLE IF NOT EXISTS visit_care_plans (
         visit_id PRIMARY KEY REFERENCES visits(id) ON DELETE RESTRICT,
@@ -363,7 +365,7 @@ async def upload_visit_attachment(visit_id: UUID, request_id: UUID, filename: st
         target = connection.execute("SELECT kind FROM visit_care_requests WHERE id=? AND visit_id=?", (str(request_id), row["id"])).fetchone()
         if target is None or target["kind"] not in ("test", "report"):
             raise HTTPException(status_code=404, detail="Request unavailable")
-        count = connection.execute("SELECT count(*) FROM visit_request_attachments WHERE request_id=?", (str(request_id),)).fetchone()[0]
+        count = connection.execute("SELECT count(*) AS total FROM visit_request_attachments WHERE request_id=?", (str(request_id),)).fetchone()["total"]
         if count >= MAX_ATTACHMENTS_PER_REQUEST:
             raise HTTPException(status_code=409, detail="This request already has five attachments")
         connection.execute("""INSERT INTO visit_request_attachments

@@ -24,6 +24,8 @@ def utc_now() -> str:
 
 
 def _canonical_id_column(connection: sqlite3.Connection, table: str) -> str:
+    if getattr(connection, "is_postgres", False):
+        return "id"
     columns = {row["name"] for row in connection.execute(f'PRAGMA table_info("{table}")')}
     return "public_id" if "public_id" in columns else "id"
 
@@ -286,6 +288,7 @@ def visit_from_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["id"] = data.pop("public_id", data["id"])
     data.pop("created_at", None)
+    data.pop("rowid", None)
     for field in VISIT_JSON_FIELDS:
         if data[field] is not None:
             data[field] = json.loads(data[field])
