@@ -27,6 +27,8 @@ import {
   type DoctorOptions,
 } from "../../app/api";
 import { useAuth } from "../../auth/AuthContext";
+import CarePlan from "../care-plan/pages/CarePlan";
+import "../care-plan/styles.css";
 import type {
   IconName,
   SpeechRecognitionConstructor,
@@ -1669,7 +1671,20 @@ export default function App() {
     );
   }
 
-  if (activeNav !== "Care Plan") {
+  if (activeNav === "Care Plan") {
+    return (
+      <div className="app-shell care-plan-shell">
+        <PatientSidebar activeNav={activeNav} open={mobileNavOpen} onNavigate={navigatePatient} onLogout={() => setLogoutModalOpen(true)} onClose={() => setMobileNavOpen(false)} />
+        <main className="main care-plan-main">
+          <PatientHeader title="Care Plan" unreadCount={unreadCount} readIds={readNotificationIds} notificationsOpen={notificationsOpen} onToggleNotifications={() => setNotificationsOpen(!notificationsOpen)} onMenu={() => setMobileNavOpen(true)} onNavigate={navigatePatient} onOpenNotification={openNotification} onLogout={() => setLogoutModalOpen(true)} />
+          <div className="care-plan-feature"><div className="portal"><CarePlan /></div></div>
+        </main>
+        <LogoutConfirmation open={logoutModalOpen} onCancel={() => setLogoutModalOpen(false)} onConfirm={() => navigate("/logout")} />
+      </div>
+    );
+  }
+
+  {
     const isVisitDetail = location.pathname.startsWith("/patient/visits/");
     const selectedVisitId = detailVisitId;
     const selectedVisit = selectedVisitId
@@ -1809,7 +1824,7 @@ export default function App() {
               <section className="dashboard-action-card"><span><Icon name="chat" size={23} /></span><div><div className="section-title">Report new information</div><p>Start a guided consultation to collect information for clinical review.</p></div><Button onClick={() => navigate("/patient/start-visit")}>Start a Visit</Button></section>
               <div className="connected-card-grid">
                 <section className="connected-card"><div className="connected-card__heading"><div><div className="section-title section-title--small">Recent Visits</div><p>Your latest confirmed information</p></div><button type="button" onClick={() => navigate("/patient/visits")}>View all <Icon name="arrow" size={12} /></button></div>{visitApiAvailable === true ? (savedVisits.length ? savedVisits.slice(0, 1).map((visit) => <button className="compact-visit-row" type="button" key={visit.id} onClick={() => navigate(`/patient/visits/${visit.id}`)}><span><Icon name="visits" size={17} /></span><div><strong>Visit #{visit.id}</strong><p>{visit.status} · {visit.date} · {visit.mode}</p></div><Icon name="arrow" size={14} /></button>) : <p>No saved visits yet.</p>) : <p>{visitApiError || "Loading saved visits…"}</p>}</section>
-                <section className="connected-card"><div className="connected-card__heading"><div><div className="section-title section-title--small">Care Plan</div><p>Updated by your doctor</p></div></div><div className="dashboard-care-summary"><span><Icon name="care" size={19} /></span><div><strong>Recommendations available</strong><p>Last updated September 28, 2026</p></div></div><Button variant="secondary" onClick={() => navigate("/patient/care-plan")}>View Care Plan <Icon name="arrow" size={13} /></Button></section>
+                <section className="connected-card"><div className="connected-card__heading"><div><div className="section-title section-title--small">Care Plan</div><p>Updated by your doctor</p></div></div><div className="dashboard-care-summary"><span><Icon name="care" size={19} /></span><div><strong>View your care plan</strong><p>See available recommendations and records</p></div></div><Button variant="secondary" onClick={() => navigate("/patient/care-plan")}>View Care Plan <Icon name="arrow" size={13} /></Button></section>
               </div>
             </div>
           )}

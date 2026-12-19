@@ -4,7 +4,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, conversations, visits, messages, reports, doctor
+from app.api import auth, conversations, visits, messages, reports, care_plan
 from app.services.ai_service import close_http_client, open_http_client
 
 
@@ -47,6 +47,7 @@ app.include_router(visits.router)
 app.include_router(messages.router)
 app.include_router(reports.router)
 app.include_router(conversations.router)
+app.include_router(care_plan.router)
 
 
 @app.get("/")

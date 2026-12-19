@@ -33,6 +33,7 @@ export default defineConfig(({ mode }) => {
     },
 
     server: {
+      proxy: { "/api": { target: process.env.CARETAI_API_PROXY || "http://127.0.0.1:18000", changeOrigin: true } },
       host: "0.0.0.0",
 
       port: parseInt(process.env.PORT || "8443"),

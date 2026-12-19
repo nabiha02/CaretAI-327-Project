@@ -140,17 +140,36 @@ async def close_http_client() -> None:
         await client.aclose()
 
 
-def _config() -> tuple[str, str, str]:
+GEMINI_OPENAI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+DEFAULT_ASSISTANT_MODEL = "gemini-2.5-flash"
+DEFAULT_ASSISTANT_CRAFTX_MODEL = "GPT-OSS-120B"
+
+
+def _config(profile: str | None = None) -> tuple[str, str, str]:
+    """Return provider settings; the assistant-only CraftX key never enables intake AI.
+
+    When it is absent, retain the existing assistant and shared-provider behavior.
+    """
+    if profile == "assistant":
+        craftx_key = os.getenv("ASSISTANT_CRAFTX_API_KEY", "").strip()
+        if craftx_key:
+            model = os.getenv("ASSISTANT_CRAFTX_MODEL", DEFAULT_ASSISTANT_CRAFTX_MODEL).strip() or DEFAULT_ASSISTANT_CRAFTX_MODEL
+            return craftx_key, CRAFTX_ENDPOINT, model
+        assistant_key = os.getenv("ASSISTANT_API_KEY", "").strip()
+        if assistant_key:
+            endpoint = os.getenv("ASSISTANT_API_URL", GEMINI_OPENAI_ENDPOINT).strip() or GEMINI_OPENAI_ENDPOINT
+            model = os.getenv("ASSISTANT_MODEL", DEFAULT_ASSISTANT_MODEL).strip() or DEFAULT_ASSISTANT_MODEL
+            return assistant_key, endpoint, model
     api_key = os.getenv("CRAFTX_API_KEY", "").strip()
     endpoint = os.getenv("CRAFTX_API_URL", CRAFTX_ENDPOINT).strip() or CRAFTX_ENDPOINT
     model = os.getenv("CRAFTX_MODEL", DEFAULT_CRAFTX_MODEL).strip() or DEFAULT_CRAFTX_MODEL
     return api_key, endpoint, model
 
 
-def is_ai_enabled() -> bool:
+def is_ai_enabled(profile: str | None = None) -> bool:
     """AI is active only with an explicit backend key and no local disable flag."""
     enabled = os.getenv("CARETAI_AI_ENABLED", "true").strip().casefold()
-    return enabled not in {"0", "false", "no", "off"} and bool(_config()[0])
+    return enabled not in {"0", "false", "no", "off"} and bool(_config(profile)[0])
 
 
 async def _post_completion(
@@ -160,8 +179,9 @@ async def _post_completion(
     temperature: float,
     transport: httpx.AsyncBaseTransport | None = None,
     operation: str = "completion",
+    profile: str | None = None,
 ) -> str:
-    api_key, endpoint, model = _config()
+    api_key, endpoint, model = _config(profile)
     if not api_key:
         raise AIServiceError("CraftX is not configured; the local intake fallback is active.")
 
