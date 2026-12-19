@@ -158,6 +158,20 @@ API docs are available at:
 
 - `http://localhost:8000/docs`
 
+### Local administrator setup
+
+With backend dependencies installed, run from `backend/` to create a **new, separate synthetic demo database**. The command prompts for the administrator's name, email and password; it refuses to overwrite an existing file.
+
+```powershell
+.\.venv\Scripts\python.exe -m app.admin_setup seed-demo --db .\data\admin-demo.sqlite3
+$env:CARETAI_DB_PATH = (Resolve-Path .\data\admin-demo.sqlite3).Path
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Start the frontend separately and open `/admin/demo-access` to sign in with the administrator credentials entered above. The seed adds fictional patient, caregiver and doctor accounts with unknown random passwords. To add an administrator to a different local SQLite database instead, back it up first and run `python -m app.admin_setup create-admin --db <path-to-sqlite>` with a new email address; set `CARETAI_DB_PATH` to that same path when starting the backend. Opening a database applies an additive migration recorded in `schema_migrations`.
+
+The dashboard, account controls and audit log use SQLite and enforce administrator access on the server. Account deactivation revokes local API sessions. **This branch's patient and doctor sign-ins are separate frontend-only demos:** they are not connected to these SQLite accounts, and existing visit APIs do not enforce account-based access. Doctor verification is also a browser-only demo and its decisions are not database audit events. Do not use real patient data; this is not production security. Supabase is not connected.
+
 ## 6. Testing and validation
 
 The project includes backend API tests for the conversation flow and draft report behavior:

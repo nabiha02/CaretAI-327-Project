@@ -1,3 +1,19 @@
+.admin-local-note, .admin-local-table, .admin-account-form { padding: 24px; margin-top: 24px; }
+.admin-local-note p { margin-top: 8px; color: #637174; }
+.admin-demo-warning { margin: 18px 32px 0; padding: 12px 16px; border: 1px solid #eacb80; border-radius: 10px; color: #674c16; background: #fff7df; }
+.admin-account-form { display: grid; gap: 14px; max-width: 620px; }
+.admin-access-form { padding: 0; }
+.admin-account-form label, .admin-local-table > label { display: grid; gap: 6px; font-weight: 600; }
+.admin-account-form input, .admin-account-form select, .admin-local-table input { padding: 10px 12px; border: 1px solid #cedbd8; border-radius: 8px; width: 100%; max-width: 420px; background: white; }
+.admin-account-form small { color: #637174; font-weight: 400; }
+.admin-form-actions { display: flex; align-items: center; gap: 18px; }
+.admin-form-error { color: #a32929; margin: 16px 0; }
+.admin-table-scroll { overflow-x: auto; margin-top: 20px; }
+.admin-local-table table { border-collapse: collapse; width: 100%; text-align: left; }
+.admin-local-table th, .admin-local-table td { padding: 12px; border-bottom: 1px solid #e4ebea; vertical-align: top; }
+.admin-local-table th { color: #637174; font-size: 12px; }
+.admin-local-table td button, .admin-form-actions > button:not(.admin-primary-button) { color: #17685d; cursor: pointer; }
+
 .sr-only {
   position: absolute;
   width: 1px;

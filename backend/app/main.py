@@ -1,7 +1,8 @@
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import conversations, visits, messages, reports
+from app.api import admin, auth, conversations, visits, messages, reports
 
 app = FastAPI(
     title="CARETAI API",
@@ -11,12 +12,14 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8443", "http://127.0.0.1:8443"],
+    allow_origins=[origin.strip() for origin in os.getenv("CARETAI_FRONTEND_ORIGINS", "http://localhost:8443,http://127.0.0.1:8443").split(",") if origin.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(visits.router)
 app.include_router(messages.router)
 app.include_router(reports.router)

@@ -69,6 +69,35 @@ def database_connection() -> Iterator[sqlite3.Connection]:
             CREATE INDEX IF NOT EXISTS reports_visit_id_idx ON reports(visit_id, id);
             """
         )
+        # Additive administrator migration. Existing visit tables are unchanged.
+        connection.execute("""CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY, full_name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('patient','caregiver','doctor')),
+            date_of_birth TEXT, patient_name TEXT, patient_date_of_birth TEXT,
+            caregiver_relationship TEXT, created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1
+        )""")
+        columns = {row['name'] for row in connection.execute('PRAGMA table_info(users)')}
+        for name, declaration in (
+            ('date_of_birth', 'TEXT'), ('patient_name', 'TEXT'), ('patient_date_of_birth', 'TEXT'),
+            ('caregiver_relationship', 'TEXT'), ('is_active', 'INTEGER NOT NULL DEFAULT 1'),
+        ):
+            if name not in columns:
+                connection.execute(f'ALTER TABLE users ADD COLUMN {name} {declaration}')
+        connection.execute("""CREATE TABLE IF NOT EXISTS auth_sessions (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id)")
+        connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+        connection.execute("""CREATE TABLE IF NOT EXISTS admin_grants (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS admin_audit_log (
+            id TEXT PRIMARY KEY, actor_id TEXT NOT NULL REFERENCES users(id), action TEXT NOT NULL,
+            target_id TEXT NOT NULL REFERENCES users(id), details TEXT NOT NULL, created_at TEXT NOT NULL
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_log(created_at DESC)")
+        connection.execute("INSERT OR IGNORE INTO schema_migrations VALUES (1, datetime('now'))")
         yield connection
         connection.commit()
     except Exception:
