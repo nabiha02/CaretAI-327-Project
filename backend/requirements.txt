@@ -2,5 +2,6 @@ fastapi
 uvicorn[standard]
 pydantic-settings
 python-dotenv
+psycopg[binary]>=3.2,<4
 supabase
 httpx

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { getDemoAuthState } from "../services/demoAuth";
+import { useAuth } from "../AuthContext";
 import { CaretaiBrand } from "../components/CaretaiBrand";
 import "../styles/doctor-verification.css";
 
@@ -9,7 +9,7 @@ const statusContent = {
     label: "Pending Manual Review",
     heading: "Your credentials are awaiting review.",
     description:
-      "Your doctor registration has been submitted. The CARETAI team will manually review your professional information before doctor-dashboard access is enabled.",
+      "Your account was created, but professional credential submission and review are not connected yet. Doctor-dashboard access remains restricted.",
   },
   approved: {
     label: "Approved",
@@ -76,16 +76,15 @@ function formatSubmissionDate(value?: string) {
 
 export default function DoctorVerificationPage() {
   const [showCorrectionNote, setShowCorrectionNote] = useState(false);
-  const session = getDemoAuthState();
-  const status = session?.doctorReviewStatus ?? "pending";
-  const record = session?.doctorProfile;
+  const { user } = useAuth();
+  const status: keyof typeof statusContent = "pending";
   const content = statusContent[status];
   const summary = [
-    ["Doctor's name", session?.name || "Not provided"],
-    ["Professional qualification", record?.qualification || "Not provided"],
-    ["Registration authority", record?.licensingAuthority || "Not provided"],
-    ["Registration number", record?.maskedLicenseNumber || "Not available"],
-    ["Submitted", formatSubmissionDate(record?.submittedAt)],
+    ["Doctor's name", user?.full_name || "Not provided"],
+    ["Professional qualification", "Not submitted"],
+    ["Registration authority", "Not submitted"],
+    ["Registration number", "Not submitted"],
+    ["Credential review", "Not connected"],
   ];
 
   return (
@@ -114,7 +113,7 @@ export default function DoctorVerificationPage() {
           </div>
           <span className="doctor-verification-status__pill">
             <i aria-hidden="true" />
-            {status === "approved" ? "Approved" : status === "pending" ? "In review" : "Action needed"}
+            {content.label}
           </span>
         </div>
 
@@ -127,7 +126,7 @@ export default function DoctorVerificationPage() {
               <CheckIcon />
             </span>
             <div>
-              <strong>Registration submitted</strong>
+              <strong>Account created</strong>
               <small>Complete</small>
             </div>
           </li>
@@ -137,14 +136,14 @@ export default function DoctorVerificationPage() {
             </span>
             <div>
               <strong>Email verification</strong>
-              <small>Complete · Demo state</small>
+              <small>Not configured</small>
             </div>
           </li>
           <li className="is-pending">
             <span>3</span>
             <div>
               <strong>Professional review</strong>
-              <small>Pending</small>
+              <small>Not submitted</small>
             </div>
           </li>
         </ol>
@@ -189,9 +188,8 @@ export default function DoctorVerificationPage() {
           </button>
           {showCorrectionNote && (
             <p role="status">
-              Corrections and resubmissions will be handled by the review team
-              when the manual-review workflow is available. No action is needed
-              right now.
+              Credential correction and resubmission are unavailable until
+              the professional-verification workflow is connected.
             </p>
           )}
         </div>

@@ -1,4 +1,5 @@
-"""Password hashing and opaque local database sessions."""
+"""Password hashing and opaque, database-backed session authentication."""
+
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib

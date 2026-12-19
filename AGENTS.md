@@ -8,8 +8,7 @@ The application collects patient or caregiver information, organizes evidence, a
 
 The frontend is an existing React + TypeScript application. Backend, database, and AI integration must be developed incrementally without breaking working frontend functionality.
 
-## 2. Mandatory Rules
-
+## 2. Mandatory Rule
 - Inspect relevant existing files before editing anything.
 - Follow the actual repository structure and existing coding conventions. Never assume a file exists because it appears in an example or an older guide.
 - Make the smallest change that fully satisfies the task.

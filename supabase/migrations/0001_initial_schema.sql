@@ -214,7 +214,11 @@ CREATE POLICY "Patients view messages own visits" ON messages
 
 CREATE POLICY "Caregivers view messages own visits" ON messages
     FOR SELECT USING (
-        EXISTS (SELECT 1 FROM patient_caregivers WHERE patient_id = visits.patient_id AND caregiver_id = auth.uid())
+        EXISTS (
+            SELECT 1 FROM visits v
+            JOIN patient_caregivers pc ON pc.patient_id = v.patient_id
+            WHERE v.id = messages.visit_id AND pc.caregiver_id = auth.uid()
+        )
     );
 
 CREATE POLICY "Doctors view assigned messages" ON messages
@@ -254,8 +258,12 @@ CREATE POLICY "Admins view all confirmations" ON report_confirmations
 -- Patients/caregivers can view but not create doctor reviews
 CREATE POLICY "Patients view visit reviews" ON visit_reviews
     FOR SELECT USING (
-        EXISTS (SELECT 1 FROM visits WHERE id = visit_id AND patient_id = auth.uid())
-        OR EXISTS (SELECT 1 FROM patient_caregivers WHERE patient_id = visits.patient_id AND caregiver_id = auth.uid())
+        EXISTS (SELECT 1 FROM visits v WHERE v.id = visit_reviews.visit_id AND v.patient_id = auth.uid())
+        OR EXISTS (
+            SELECT 1 FROM visits v
+            JOIN patient_caregivers pc ON pc.patient_id = v.patient_id
+            WHERE v.id = visit_reviews.visit_id AND pc.caregiver_id = auth.uid()
+        )
     );
 
 CREATE POLICY "Doctors view assigned reviews" ON visit_reviews

@@ -1,11 +1,12 @@
 """Pydantic schemas for clinical reports."""
 
-from typing import Optional, List
+from typing import Optional
+from uuid import UUID
 from pydantic import BaseModel, Field
 
 
 class ReportBase(BaseModel):
-    visit_id: int = Field(..., gt=0)
+    visit_id: UUID
     report_name: str = Field(..., min_length=1)
     status: str = Field(..., pattern="^(Draft|Pending|Shared|Available|Requested)$")
     summary: Optional[str] = None
@@ -21,7 +22,7 @@ class ReportUpdate(BaseModel):
 
 
 class ReportResponse(ReportBase):
-    id: int
+    id: UUID
     created_at: str
     updated_at: str
 
@@ -29,8 +30,8 @@ class ReportResponse(ReportBase):
 
 
 class ReportListItem(BaseModel):
-    id: int
-    visit_id: int
+    id: UUID
+    visit_id: UUID
     report_name: str
     status: str
     summary: Optional[str] = None
