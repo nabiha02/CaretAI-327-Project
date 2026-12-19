@@ -3,7 +3,7 @@ import { localDoctorDemo } from "./api";
 import { createBrowserRouter, Navigate, useNavigate } from "react-router";
 import AdminAccessPage from "../admin/access/AdminAccessPage";
 import AdminApp from "../admin/layout/AdminApp";
-import { getDemoAdminSession } from "../admin/data/adminSession";
+import { getAdminSession } from "../admin/data/api";
 import DoctorApp from "../doctor/layout/DoctorApp";
 import DoctorRegistrationPage from "../auth/pages/DoctorRegistrationPage";
 import DoctorVerificationPage from "../auth/pages/DoctorVerificationPage";
@@ -27,9 +27,10 @@ function ProtectedRoute({ area, children }: { area: "patient" | "doctor"; childr
 }
 
 function ProtectedAdminRoute({ children }: { children: ReactNode }) {
-  if (!getDemoAdminSession()) {
-    return <Navigate to="/admin/demo-access" replace />;
-  }
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  useEffect(() => { let active = true; getAdminSession().then((user) => { if (active) setAllowed(user.role === "admin"); }).catch(() => { if (active) setAllowed(false); }); return () => { active = false; }; }, []);
+  if (allowed === null) return <main aria-live="polite">Checking administrator session…</main>;
+  if (!allowed) return <Navigate to="/admin/demo-access" replace />;
   return children;
 }
 

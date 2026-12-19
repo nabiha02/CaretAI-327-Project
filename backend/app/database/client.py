@@ -204,25 +204,35 @@ def database_connection() -> Iterator:
                 ON visit_doctor_assignments(doctor_id, visit_id);
             """
         )
-
-        # Additive local upgrades preserve existing users and visit relationships.
-        _ensure_column(connection, "users", "date_of_birth", "TEXT")
-        _ensure_column(connection, "users", "patient_name", "TEXT")
-        _ensure_column(connection, "users", "patient_date_of_birth", "TEXT")
-        _ensure_column(connection, "users", "caregiver_relationship", "TEXT")
-        _ensure_column(connection, "users", "specialty", "TEXT")
-        _ensure_column(connection, "visits", "owner_id", "TEXT REFERENCES users(id) ON DELETE SET NULL")
-        connection.execute("CREATE INDEX IF NOT EXISTS visits_owner_created_idx ON visits(owner_id, created_at)")
-        _ensure_column(connection, "visits", "intake_step", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(connection, "visits", "completed", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(connection, "visits", "askedQuestionIds", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(connection, "visits", "coveredFactIds", "TEXT NOT NULL DEFAULT '[]'")
-        _ensure_column(connection, "visits", "safetyEscalated", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(connection, "visits", "follow_up_of", "TEXT")
-        _ensure_public_ids(connection, "visits")
-        _ensure_public_ids(connection, "messages")
-        _ensure_public_ids(connection, "reports")
-        connection.commit()
+        # Additive administrator migration. Existing visit tables are unchanged.
+        connection.execute("""CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY, full_name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('patient','caregiver','doctor')),
+            date_of_birth TEXT, patient_name TEXT, patient_date_of_birth TEXT,
+            caregiver_relationship TEXT, created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1
+        )""")
+        columns = {row['name'] for row in connection.execute('PRAGMA table_info(users)')}
+        for name, declaration in (
+            ('date_of_birth', 'TEXT'), ('patient_name', 'TEXT'), ('patient_date_of_birth', 'TEXT'),
+            ('caregiver_relationship', 'TEXT'), ('is_active', 'INTEGER NOT NULL DEFAULT 1'),
+        ):
+            if name not in columns:
+                connection.execute(f'ALTER TABLE users ADD COLUMN {name} {declaration}')
+        connection.execute("""CREATE TABLE IF NOT EXISTS auth_sessions (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id)")
+        connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+        connection.execute("""CREATE TABLE IF NOT EXISTS admin_grants (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL
+        )""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS admin_audit_log (
+            id TEXT PRIMARY KEY, actor_id TEXT NOT NULL REFERENCES users(id), action TEXT NOT NULL,
+            target_id TEXT NOT NULL REFERENCES users(id), details TEXT NOT NULL, created_at TEXT NOT NULL
+        )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_log(created_at DESC)")
+        connection.execute("INSERT OR IGNORE INTO schema_migrations VALUES (1, datetime('now'))")
         yield connection
         connection.commit()
     except Exception:
